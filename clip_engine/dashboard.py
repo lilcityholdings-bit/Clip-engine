@@ -204,6 +204,7 @@ main {{ padding-bottom:84px; }}
     if (a.closest('#tabs')) return;
     a.addEventListener('click', function () {{ openFor(a.getAttribute('href')); }});
   }});
+  window.addEventListener('hashchange', function () {{ openFor(location.hash); }});
   openFor(location.hash);
 }})();
 </script>
@@ -306,7 +307,7 @@ function sendVideo(form, btn) {
   const next = () => {
     const file = files[i];
     const q = new URLSearchParams({campaign: form.campaign.value, creator: form.creator.value,
-                                   title: form.title.value, length: form.length.value, count: form.count.value, notes: form.notes.value, caption: form.caption.value, seconds: form.seconds.value, review: form.review.checked ? '1' : '', name: file.name,
+                                   title: form.title.value, length: '', count: form.count.value, notes: form.notes.value, caption: form.caption.value, seconds: form.seconds.value, review: form.review.checked ? '1' : '', name: file.name,
                                    batch: combine ? batch : '', last: i === files.length - 1 ? '1' : ''});
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/manual-video/upload?' + q.toString());
@@ -530,29 +531,20 @@ def _badge(n: int) -> str:
 
 
 def _todo(conn, settings: Settings) -> str:
-    """The top of the page: what needs you right now, each item a link to its section, then shortcuts."""
-    review = len(pipeline.awaiting_review(conn))
-    to_post = sum(len(c["posts"]) for c in pipeline.ready_to_post(conn))
-    links = len(pipeline.pending_submissions(conn))
+    """Only what the tab badges can't say: a submit deadline and YouTube labels to tick (empty when there's neither)."""
     items = []
-    if review:
-        items.append(f'<a class="button" href="#clips"><b>{review}</b> clip{"s" if review > 1 else ""} to approve</a>')
-    if to_post:
-        items.append(f'<a class="button" href="#clips"><b>{to_post}</b> to post from your phone</a>')
-    labels = len(youtube.label_todo(conn))
-    if labels:
-        items.append(f'<a class="button" href="#labels"><b>{labels}</b> YouTube label{"s" if labels > 1 else ""} to tick</a>')
+    links = len(pipeline.pending_submissions(conn))
     if links:
         camps = campaigns.by_id(campaigns.load(settings.data_dir))
         soonest = next((label for label, ok in (deadline_label(p, camps.get(p["campaign_id"]))
                                                 for p in pipeline.pending_submissions(conn)) if label and ok), "")
-        hurry = f' &middot; {html.escape(soonest.split(",")[0])}' if soonest else ""
-        items.append(f'<a class="button" href="#links"><b>{links}</b> link{"s" if links > 1 else ""} to submit{hurry}</a>')
-    has_campaign = bool(campaigns.load(settings.data_dir))
-    if not items and not has_campaign:
-        return ""  # still setting up: the Getting started list leads
-    head = "".join(items) if items else '<span class="good">&#10003; Nothing needs you right now.</span>'
-    return f'<section id="todo"><div class="row">{head}</div></section>'
+        if soonest:
+            items.append(f'<a class="button" href="#links"><b>{links}</b> link{"s" if links > 1 else ""} to submit'
+                         f' &middot; {html.escape(soonest.split(",")[0])}</a>')
+    labels = len(youtube.label_todo(conn))
+    if labels:
+        items.append(f'<a class="button" href="#labels"><b>{labels}</b> YouTube label{"s" if labels > 1 else ""} to tick</a>')
+    return f'<section id="todo"><div class="row">{"".join(items)}</div></section>' if items else ""
 
 
 def start_now(conn, settings: Settings, first: str) -> str:
@@ -605,46 +597,40 @@ def _own_video(conn, settings: Settings) -> str:
         queue_html = ('<div class="muted" style="margin:8px 0">Waiting to be clipped: '
                       + "; ".join(e(w.get("title") or (f"{len(w['files'])} files" if w.get("kind") == "project" else w["ref"][-40:]))
                                   for w in waiting) + '</div>')
-    manage = ('<div class="row" style="margin:6px 0"><a class="button" href="#campaign-form">+ Add a campaign</a>'
-              '<a class="button" href="#campaigns">Remove or edit campaigns</a></div>'
-              '<div class="muted">Pick <b>My own clips (no campaign)</b> for videos that aren\'t part of a campaign: '
-              'no paid-clip label, no link to submit.</div>')
-    campaign = f'<label>Campaign</label><select name="campaign" style="width:100%;font:inherit;padding:9px">{options}</select>'
-    count = ('<label>How many clips do you want? <small>(up to 4)</small></label>'
+    campaign = ('<label>2. Campaign <small><a href="#campaigns">add or remove campaigns</a></small></label>'
+                f'<select name="campaign" style="width:100%;font:inherit;padding:9px">{options}</select>')
+    count = ('<label>3. How many different clips?</label>'
              '<select name="count" style="width:100%;font:inherit;padding:9px">'
              + "".join(f'<option value="{n}"{" selected" if n == 2 else ""}>{n}</option>' for n in range(1, manual.MAX_VIDEOS + 1))
              + '</select>')
-    review = ('<label style="margin-top:8px"><input type="checkbox" name="review" checked> Let me watch each clip before it '
-              'can post</label>')
-    seconds = '<label>How long should each clip be?</label>' + _length_select("Best (the engine decides)")
-    notes = ('<label>Special instructions <small>(optional: how you want it cut or what to show)</small></label>'
+    review = ('<label style="margin-top:10px"><input type="checkbox" name="review" checked> Let me watch each clip before '
+              'it can post</label>')
+    seconds = '<label>Length</label>' + _length_select("Best (the engine decides)")
+    notes = ('<label>Instructions <small>(how to cut it or what to show)</small></label>'
              '<textarea name="notes" rows="2" maxlength="600" placeholder="Example: use the part where he laughs, '
-             'keep it under 20 seconds, no intro"></textarea>')
-    caption = ('<label>Caption for videos with no talking <small>(optional: type your own, one per line. Leave it empty '
-               'and Claude writes one from what it sees)</small></label><textarea name="caption" rows="2" '
-               'maxlength="600" placeholder="Leave empty = Claude writes it (auto)"></textarea>')
-    names = ('<label>Creator\'s name <small>(credited in the caption; optional)</small></label><input type="text" name="creator">'
-             '<label>Title <small>(optional; the post title when the campaign has no approved captions)</small></label>'
-             '<input type="text" name="title">')
+             'no intro"></textarea>')
+    caption = ('<label>Caption, only for videos with no talking <small>(one per line; empty = Claude writes '
+               'it)</small></label><textarea name="caption" rows="2" maxlength="600"></textarea>')
+    names = ('<label>Creator\'s name <small>(credited in the caption)</small></label><input type="text" name="creator">'
+             '<label>Title</label><input type="text" name="title">')
+    several = ('<div class="checks" style="flex-direction:column;align-items:flex-start;margin-top:10px">'
+               '<b>When you pick several files:</b>'
+               '<label><input type="radio" name="mode" value="combine" checked> Combine them into new videos</label>'
+               '<label><input type="radio" name="mode" value="each"> Clip each video separately</label></div>')
     return (
-        '<section id="own-video"><h2>Add a video</h2>' + manage + queue_html +
-        '<form onsubmit="return sendVideo(this, this.querySelector(\'button\'))">' + campaign +
-        f'<label>Video or photos <small>(one video is cut into clips; several files are combined). On a phone, tap '
-        f'Choose file, then <b>Files</b> or <b>Downloads</b> to pick something you downloaded.</small></label>'
-        f'<input type="file" name="file" multiple>'
-        '<label>Or paste a video link <small>(YouTube, Google Drive, Vimeo or a direct link. TikTok, Instagram and '
-        'Facebook links are refused because their videos carry a watermark: use the original file for those)</small></label>'
-        '<input type="url" name="url" placeholder="https://" inputmode="url">' + count + seconds + notes + caption +
-        '<details style="margin-top:10px"><summary>More options</summary>' + names +
-        '<div class="checks" style="flex-direction:column;align-items:flex-start;margin-top:8px"><b>With several files:</b>'
-        '<label><input type="radio" name="mode" value="combine" checked> <b>Combine</b> them into new videos, in a smart '
-        'order (photos zoom slowly)</label>'
-        '<label><input type="radio" name="mode" value="each"> Clip <b>each video</b> separately (videos only)</label></div>'
-        '<label style="margin-top:8px">How long should each combined video be?</label>'
-        '<select name="length" style="width:100%;font:inherit;padding:9px"><option value="30">15 to 30 seconds (best)</option>'
-        '<option value="60">Up to 60 seconds</option></select>' + review + '</details>'
+        '<section id="own-video"><h2>Add a video</h2>' + queue_html +
+        '<form onsubmit="return sendVideo(this, this.querySelector(\'button[type=submit]\'))">'
+        '<label>1. Video <small>(tap Choose file, then Files or Downloads for something you downloaded)</small></label>'
+        '<input type="file" name="file" multiple>'
+        '<input type="url" name="url" placeholder="or paste a link: YouTube, Google Drive..." inputmode="url" '
+        'style="margin-top:8px">' + campaign + count +
+        '<details style="margin-top:12px"><summary>Options (length, instructions, caption...)</summary>'
+        + seconds + notes + caption + names + several + review + '</details>'
         '<div class="muted status" style="margin:6px 0"></div>'
-        '<button class="primary" type="submit" style="margin-top:8px">Upload or add link</button></form>'
+        f'<button class="primary" type="submit" {BIG}>Make clips</button>'
+        '<p class="muted" style="font-size:13px">TikTok, Instagram and Facebook links are refused (their videos carry a '
+        'watermark): use the original file. Pick <b>My own clips</b> as the campaign for videos that aren\'t part of '
+        'one.</p></form>'
         + UPLOAD_JS + '</section>')
 
 

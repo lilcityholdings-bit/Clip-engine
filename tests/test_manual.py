@@ -82,7 +82,7 @@ def test_manual_link_goes_through_yt_dlp_describe(tmp_path, monkeypatch):
 def test_dashboard_add_a_video_card_is_always_there_and_offers_my_own_clips(server, tmp_path):
     base, _ = server
     page = _get(base + "/", "s3cret").read().decode()
-    assert 'id="own-video"' in page and "My own clips (no campaign)" in page and "+ Add a campaign" in page
+    assert 'id="own-video"' in page and "My own clips (no campaign)" in page and "add or remove campaigns" in page
     assert "Pod Show" not in page
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
@@ -1089,7 +1089,7 @@ def test_upload_and_link_forms_carry_the_clip_count_and_the_review_choice(server
     link = manual.queue(db.connect(tmp_path / "clip_engine.db"))[-1]
     assert link["count"] == 2 and link["review"] is True
     page = _get(base + "/", "s3cret").read().decode()
-    assert "How many clips do you want?" in page and "Let me watch each clip before it can post" in page
+    assert "How many different clips?" in page and "Let me watch each clip before it can post" in page
     assert '<option value="4">' in page and '<option value="5">' not in page
 
 
@@ -1619,10 +1619,12 @@ def test_the_main_page_is_short_upload_then_clips_then_links(server, tmp_path):
     page = _get(base + "/", "s3cret").read().decode()
     form = page.split('id="own-video"')[1].split("</section>")[0]
     visible = form.split("<details")[0]  # what shows before More options is opened
-    assert "Campaign" in visible and 'type="file"' in visible and "How many clips do you want?" in visible
-    assert "Upload or add link</button>" in form.split("</details>")[1]  # the button is outside More options
-    assert "Creator" not in visible and "Combine" not in visible  # tucked under More options
-    assert "More options" in form
+    assert "Campaign" in visible and 'type="file"' in visible and 'name="url"' in visible
+    assert "How many different clips?" in visible
+    assert "Make clips</button>" in form.split("</details>")[1]  # the button is outside Options
+    for folded in ("Creator", "Combine", "Instructions", "Caption", 'name="seconds"', 'name="review"'):
+        assert folded not in visible, folded  # tucked under Options
+    assert form.count('name="seconds"') == 1 and 'name="length"' not in form  # one length picker, not two
 
 
 # --- "Do this next": one thing at a time, big buttons -------------------------------------------------------------
@@ -1912,7 +1914,7 @@ def test_the_add_a_video_form_has_a_link_box_next_to_the_file_chooser(server, tm
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
     form = page.split('<section id="own-video">')[1].split("</section>")[0]
-    assert form.index('type="file"') < form.index('name="url"') and "Or paste a video link" in form
+    assert form.index('type="file"') < form.index('name="url"') and "or paste a link" in form
     assert "sendLink(form, btn, link)" in form and "Paste a link instead" not in form
 
 
