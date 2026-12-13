@@ -405,15 +405,16 @@ def test_review_card_approve_and_reject(server, tmp_path):
     first = _queue_for_review(conn, tmp_path)
     second = _queue_for_review(conn, tmp_path, token="d" * 32)
     page = _get(base + "/", "s3cret").read().decode()
-    assert "Waiting for your approval (2)" in page and "Big reveal" in page
-    assert f'src="/media/{"c" * 32}.mp4"' in page and 'name="platforms" value="youtube" checked> YouTube' in page and 'value="tiktok" checked> TikTok' in page and "On-screen hook: <b>wait</b>" in page
+    assert page.count("Needs your approval") == 2 and "Approve all 2" in page  # the Clips list
+    page = _get(f"{base}/clip/{first}", "s3cret").read().decode()
+    assert "Big reveal" in page and f'src="/media/{"c" * 32}.mp4"' in page and 'name="platforms" value="youtube" checked> YouTube' in page and 'value="tiktok" checked> TikTok' in page and "Approve" in page
 
     _get(base + "/review/approve", "s3cret", data=f"id={first}".encode())
     _get(base + "/review/reject", "s3cret", data=f"id={second}".encode())
     rows = dict(conn.execute("SELECT clip_id, GROUP_CONCAT(DISTINCT status) FROM posts GROUP BY clip_id").fetchall())
     assert rows == {first: "queued", second: "rejected"}
     assert not (tmp_path / "clips" / ("d" * 32 + ".mp4")).exists()
-    assert "Waiting for your approval" not in _get(base + "/", "s3cret").read().decode()
+    assert "Needs your approval" not in _get(base + "/", "s3cret").read().decode()
 
 
 def test_approve_all(server, tmp_path):
@@ -427,7 +428,7 @@ def test_approve_all(server, tmp_path):
 def test_settings_switches(server, tmp_path):
     base, conn = server
     page = _get(base + "/", "s3cret").read().decode()
-    assert "Turn off (post automatically)" in page and "up to 4 clips today" in page
+    assert "Review clips before posting:</b> <span class=good>on" in page and "up to 4 clips today" in page
     _get(base + "/settings/review", "s3cret", data=b"")
     _get(base + "/settings/ramp", "s3cret", data=b"")
     fresh = db.connect(tmp_path / "clip_engine.db")
@@ -460,11 +461,10 @@ def test_phone_posting_flow(server, tmp_path):
     _get(base + "/review/approve", "s3cret", data=f"id={cid}".encode())
     assert {r[0] for r in conn.execute("SELECT status FROM posts")} == {"ready"}
 
-    page = _get(base + "/", "s3cret").read().decode()
-    assert "Ready to post from your phone (1)" in page
-    assert f'href="/media/{"c" * 32}.mp4?download=1"' in page and "Copy caption" in page
+    assert "Post it on YouTube" in _get(base + "/", "s3cret").read().decode()  # the Clips list says what to do
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert f'href="/media/{"c" * 32}.mp4?download=1"' in page and "Copy caption" in page and 'id="title-' in page
     assert "Paste your YouTube post link" in page and "Paste your TikTok post link" in page
-    assert "youtube: from your phone" in page.lower()
 
     yt_post, tt_post = [r[0] for r in conn.execute("SELECT id FROM posts ORDER BY platform DESC")]
     bad = _get(base + "/manual/save", "s3cret", data=f"id={yt_post}&url=not-a-link".encode()).read().decode()
@@ -478,7 +478,7 @@ def test_phone_posting_flow(server, tmp_path):
     [pending] = pipeline.pending_submissions(conn)
     assert pending["url"] == "https://youtube.com/shorts/abc"
     assert (tmp_path / "clips" / ("c" * 32 + ".mp4")).exists()  # a posted campaign clip is kept so it can be posted again
-    assert "Ready to post from your phone" not in _get(base + "/", "s3cret").read().decode()
+    assert "Post it on" not in _get(base + "/", "s3cret").read().decode()
 
 
 def test_download_header(server):

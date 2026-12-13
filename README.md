@@ -244,11 +244,9 @@ python -m pytest                         # tests
 ## Layout: five tabs at the bottom of the phone screen
 
 The dashboard shows one section at a time, with a bar at the bottom: **Home** (the Do this next card, what needs you, Pause and Make
-clips now), **Add** (Add a video: file or link, campaign, length, instructions), **Clips** (your clips; the by-step lists are folded
-under *Lists by step*), **Links** (links to submit) and **More** (campaigns, earnings, trends, what's working, problems, settings).
+clips now), **Add** (Add a video: file or link, campaign, length, instructions), **Clips** (your clips), **Links** (links to submit) and **More** (campaigns, earnings, trends, what's working, problems, settings).
 Red numbers on Clips and Links count what needs you. A link to a section in another tab switches to it first (`/#settings`,
-`/?edit=ID#campaign-form`). Removed as duplicates: the "Go to" shortcut row (the tabs replace it) and the Recent clips table (Clip status
-lists every clip). Without JavaScript every section shows in one long page.
+`/?edit=ID#campaign-form`). Removed as duplicates: the "Go to" shortcut row (the tabs replace it) and the Recent clips table. Without JavaScript every section shows in one long page.
 
 ## Simpler Add form and Home (easier to use)
 
@@ -260,3 +258,14 @@ lists every clip). Without JavaScript every section shows in one long page.
 - **Home** no longer repeats the red tab numbers as a row of buttons: it only flags what the tabs can't say (links due by a
   deadline, YouTube labels to tick).
 - Tapping a link to a section (for example *add or remove campaigns*) switches tabs without reloading the page.
+- **Each thing appears once.** The folded *Lists by step* (waiting for approval, ready to post, posting automatically,
+  post a clip again) is gone: every clip is on the **Clips** list (tap its name) and everything you do with a clip is on
+  its own page (approve, reject, redo, share, caption, post link, set a time, post again, delete). **Approve all N** sits
+  at the bottom of the Clips list. The Home **Clip status** button is gone (`/status` still works for old links), and each
+  clip page now shows views per app.
+- **Clip page:** the caption and Download button appear once (inside *Post it* while the clip is waiting to be posted), and
+  *Where it goes* lists only apps that aren't already shown as a *Post it on ...* card.
+- **More tab:** one **Earnings** card (the per-campaign table only appears with more than one campaign; *posts queued*
+  is gone). *What's working* and *Recent problems* only appear when they have something to show. Settings drops the
+  *Posting* line unless a platform posts automatically, and the YouTube connection (only used to read views now) is folded
+  under **YouTube view counts (optional)**. *Getting started* no longer asks you to connect YouTube.

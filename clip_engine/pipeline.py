@@ -498,7 +498,7 @@ def _clip_info(conn: sqlite3.Connection, c) -> dict | None:
     """One clip with its posts and a plain state: waiting (for your approval), approved (ready to post or
     scheduled) or posted. A clip with nothing open and nothing posted (rejected, deleted, expired) is None."""
     posts = [dict(p) for p in conn.execute(
-        "SELECT id, platform, status, scheduled_at, url FROM posts WHERE clip_id = ? ORDER BY id", (c["id"],))]
+        "SELECT id, platform, status, scheduled_at, url, views FROM posts WHERE clip_id = ? ORDER BY id", (c["id"],))]
     statuses = {p["status"] for p in posts}
     if "review" in statuses:
         state = "waiting"

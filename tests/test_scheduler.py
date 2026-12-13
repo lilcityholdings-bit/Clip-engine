@@ -151,8 +151,9 @@ def test_automatic_posts_are_listed_and_can_be_sent_now(tmp_path):
     post = conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, 'youtube', 'queued',"
                         " datetime('now', '+9 hours'))", (clip,)).lastrowid
     conn.commit()
-    page = dashboard._scheduled(conn, settings)
-    assert "Ring first look" in page and "posts automatically" in page and "Post now" in page
+    listed = dashboard._library(conn, settings)
+    assert "Ring first look" in listed and "YouTube posts at" in listed  # on the Clips list
+    page = dashboard._clip_page(conn, settings, clip)
+    assert "posts it by itself" in page and "Post now" in page  # and acted on from its own page
     pipeline.post_now(conn, post)
-    assert "posting within 5 minutes" in dashboard._scheduled(conn, settings)
-    assert dashboard._scheduled(db.connect(tmp_path / "empty.db"), settings) == ""
+    assert "YouTube posts within 5 minutes" in dashboard._library(conn, settings)

@@ -840,8 +840,8 @@ def test_post_again_section_and_route(server, tmp_path, monkeypatch):
     base, conn = server
     _campaign(tmp_path)
     cid, f = _posted_clip(conn, tmp_path)
-    page = _get(base + "/", "s3cret").read().decode()
-    assert "Post a clip again" in page and "Post again on TikTok" in page and "30 minutes" in page
+    assert "Post again on TikTok" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()  # on the clip's own page
+    assert "Post a clip again" not in _get(base + "/", "s3cret").read().decode()  # no second list of the same clips
     page = _get(base + "/repost", "s3cret", data=f"id={cid}&platform=tiktok".encode()).read().decode()
     assert "Post it on TikTok" in page and "Paste your TikTok post link" in page  # it lands on the clip's own page
     bad = _get(base + "/repost", "s3cret", data=f"id={cid}&platform=tiktok".encode()).read().decode()
@@ -1047,7 +1047,7 @@ def test_dashboard_lets_you_pick_the_youtube_time_when_approving_and_afterwards(
         conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, ?, 'review', datetime('now'))",
                      (cid, p))
     conn.commit()
-    page = _get(base + "/", "s3cret").read().decode()
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     assert page.count('type="datetime-local"') == 1 and "YouTube posts at" in page  # only the automatic account asks for a time
     target = (datetime.now(ZoneInfo("America/New_York")) + timedelta(days=3)).replace(hour=15, minute=30, second=0, microsecond=0)
     want = target.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -1055,8 +1055,8 @@ def test_dashboard_lets_you_pick_the_youtube_time_when_approving_and_afterwards(
         f"id={cid}&choose=1&platforms=youtube&platforms=tiktok&at={target.strftime('%Y-%m-%dT%H:%M')}").encode())
     rows = {r["platform"]: (r["status"], r["scheduled_at"]) for r in conn.execute("SELECT * FROM posts")}
     assert rows["youtube"] == ("queued", want) and rows["tiktok"][0] == "ready"
-    page = _get(base + "/", "s3cret").read().decode()
-    assert "Set time" in page and "Posting automatically" in page
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert "Set time" in page and "posts it by itself" in page
     later = (target + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M")
     pid = conn.execute("SELECT id FROM posts WHERE platform = 'youtube'").fetchone()[0]
     page = _get(base + "/post/schedule", "s3cret", data=f"id={pid}&at={later}".encode()).read().decode()
@@ -1165,15 +1165,15 @@ def test_clip_cards_have_download_and_delete_buttons(server, tmp_path):
     for p in ("youtube", "tiktok"):
         conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, ?, 'review', datetime('now'))", (cid, p))
     conn.commit()
-    page = _get(base + "/", "s3cret").read().decode()
-    assert "Watch each clip" in page and f'download="clip-{cid}.mp4">Download</a>' in page and "Reject" in page
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert f'download="clip-{cid}.mp4">Download</a>' in page and "Reject" in page
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
     soon = (datetime.now(ZoneInfo("America/New_York")) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
     _get(base + "/review/approve", "s3cret", data=f"id={cid}&choose=1&platforms=youtube&platforms=tiktok&at={soon}".encode())
     page = _get(base + "/", "s3cret").read().decode()
-    assert page.count('action="/clip/delete"') == 3  # on its Your clips card, under Ready to post and under Posting automatically
-    assert page.count(f'download="clip-{cid}.mp4"') >= 2
+    assert page.count('action="/clip/delete"') == 1  # once, on its Your clips card: no second list repeats it
+    assert f'download="clip-{cid}.mp4"' in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     _get(base + "/clip/delete", "s3cret", data=f"id={cid}".encode())
     assert {r[0] for r in conn.execute("SELECT status FROM posts")} == {"rejected"} and not f.exists()
     assert "/clip/delete" not in _get(base + "/", "s3cret").read().decode()
@@ -1191,14 +1191,15 @@ def test_every_clip_list_has_a_delete(server, tmp_path):
     conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, 'tiktok', 'review', datetime('now'))", (cid,))
     conn.commit()
     page = _get(base + "/", "s3cret").read().decode()
-    assert "Reject" in page and page.count('action="/clip/delete"') == 2  # its Your clips card and its approval card
+    assert page.count('action="/clip/delete"') == 1  # its Your clips card
+    assert "Reject" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     posted_id, posted_file = _posted_clip(conn, tmp_path)  # a posted clip kept for reposting
-    page = _get(base + "/", "s3cret").read().decode()
+    page = _get(f"{base}/clip/{posted_id}", "s3cret").read().decode()
     assert "Delete video" in page and "/clip/delete-video" in page
     _get(base + "/clip/delete-video", "s3cret", data=f"id={posted_id}".encode())
     assert not posted_file.exists() and conn.execute("SELECT file_path FROM clips WHERE id = ?", (posted_id,)).fetchone()[0] is None
     assert conn.execute("SELECT status FROM posts WHERE clip_id = ?", (posted_id,)).fetchone()[0] == "posted"  # the record stays
-    assert "Delete video" not in _get(base + "/", "s3cret").read().decode()
+    assert "Delete video" not in _get(f"{base}/clip/{posted_id}", "s3cret").read().decode()
     _get(base + "/clip/delete", "s3cret", data=f"id={cid}".encode())
     assert not f.exists()
 
@@ -1231,13 +1232,15 @@ def test_your_clips_lists_every_clip_by_campaign_and_each_has_its_own_page(serve
     page = _get(base + "/", "s3cret").read().decode()
     assert 'id="clips"' in page and "Your clips" in page and "Pod Show (2)" in page and "Ring Drone (1)" in page
     assert all(f'href="/clip/{i}"' in page for i in (waiting, approved, posted)) and "Clip removed" not in page.split('id="clips"')[1].split("</section>")[0]
-    assert "Waiting for your approval" in page and "Approved" in page
+    assert "Needs your approval" in page and "Post it on TikTok" in page
+    assert "Tap Open" not in page and 'id="lists"' not in page  # no help paragraph, no second set of lists
 
     detail = _get(f"{base}/clip/{waiting}", "s3cret").read().decode()
     assert f'src="/media/{"a" * 32}.mp4"' in detail and "caption line" in detail and "Back to Your clips" in detail
     assert all(w in detail for w in ("Approve", "Reject", "Delete", "Download", "waiting for your approval"))
     after = _get(f"{base}/review/approve", "s3cret", data=f"id={waiting}&choose=1&platforms=tiktok&back=/clip/{waiting}".encode()).read().decode()
-    assert "ready to post from your phone" in after and "Back to Your clips" in after  # approving lands back on its page
+    assert "Post it on TikTok" in after and "Back to Your clips" in after  # approving lands back on its page
+    assert after.count("caption line") == 1 and after.count(">Download</a>") == 0  # caption and download shown once, in Post it
 
     done = _get(f"{base}/clip/{posted}", "s3cret").read().decode()
     assert "open the post" in done and "Post again on TikTok" in done and "Delete video" in done and "Approve" not in done
@@ -1344,9 +1347,8 @@ def test_post_again_asks_before_posting(server, tmp_path):
     base, conn = server
     _campaign(tmp_path)
     cid, _ = _posted_clip(conn, tmp_path, platforms=("youtube",))
-    page = _get(base + "/", "s3cret").read().decode()
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     assert "return confirm(&quot;Post this clip again on YouTube? It goes up publicly within 5 minutes.&quot;)" in page
-    assert "return confirm(&quot;Post this clip again on YouTube?" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
 
 
 def test_an_untitled_combined_video_gets_claudes_caption_not_the_campaign_name(tmp_path, monkeypatch):
@@ -1447,9 +1449,8 @@ def test_checklist_follows_the_campaign_rules_and_shows_before_posting(server, t
                        (str(f), "q" * 32)).lastrowid
     conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, 'tiktok', 'ready', datetime('now'))", (cid,))
     conn.commit()
-    page = _get(base + "/", "s3cret").read().decode()
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     assert "Before you post" in page and "Don&#x27;t add any sound or music." in page
-    assert "Before you post" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
 
 
 def test_phone_layout_has_five_tabs_with_the_everyday_things_first(server, tmp_path):
@@ -1703,7 +1704,7 @@ def test_clip_status_page_lists_every_clip_in_order_with_each_app_status(server,
     assert scheduled.split(" ET")[0].count(",") == 1 and "ET" in scheduled  # a date like "Nov 18, 1:05pm ET", not a weekday
     assert "TikTok</b>: posted on Nov 18, 4:15am ET" in page and "36 views" in page  # posted time in Eastern, and views
     assert "UTC" not in page  # no UTC left on the page
-    assert "Clip status" in _get(base + "/", "s3cret").read().decode()  # the button is on the main page
+    assert 'href="/status"' not in _get(base + "/", "s3cret").read().decode()  # the Clips tab is the list; old links still work
     with pytest.raises(urllib.error.HTTPError) as err:
         _get(base + "/status", None)
     assert err.value.code == 401  # still needs the password

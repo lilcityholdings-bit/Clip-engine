@@ -140,7 +140,6 @@ main {{ padding-bottom:84px; }}
 <section><div class="row">
 <form method="post" action="/{toggle}"><button class="primary">{toggle_label}</button></form>
 <form method="post" action="/run"><button>Make clips now</button></form>
-<a class="button" href="/status">Clip status</a>
 </div>{status}</section>
 </div>
 <div class="tab" id="tab-add">
@@ -148,28 +147,20 @@ main {{ padding-bottom:84px; }}
 </div>
 <div class="tab" id="tab-clips">
 {library}
-<details id="lists" style="margin-top:12px"><summary>Lists by step: approval, ready to post, scheduled, post again</summary>
-{review}
-{ready}
-{scheduled}
-{repost}
-</details>
 </div>
 <div class="tab" id="tab-links">
 <section id="links"><h2>Links to submit</h2>{pending}</section>
 </div>
 <div class="tab" id="tab-more">
 <section id="campaigns"><h2>Campaigns</h2>{campaigns}{campaign_form}</section>
-<section><div class="row">
+<section id="earnings"><h2>Earnings</h2><div class="row">
 <div class="stat"><b>${earned}</b><span>estimated earnings</span></div>
-<div class="stat"><b>{views}</b><span>total views</span></div>
+<div class="stat"><b>{views}</b><span>views</span></div>
 <div class="stat"><b>{posted}</b><span>posts live</span></div>
-<div class="stat"><b>{queued}</b><span>posts queued</span></div>
-</div></section>
-<section><h2>Earnings by campaign</h2>{earnings}</section>
+</div>{earnings}</section>
 <section><h2>Trending now</h2>{trending}</section>
-<section><h2>What's working (higher score = more views and earnings)</h2>{strategy}</section>
-<section><h2>Recent problems</h2>{errors}</section>
+{strategy}
+{errors}
 <section id="settings"><h2>Settings</h2>{settings_html}</section>
 </div>
 <nav id="tabs">
@@ -821,8 +812,9 @@ def _library(conn, settings: Settings) -> str:
     blocks = []
     for campaign_id, items in groups.items():
         rows = "".join(
-            f'<div class="card"><b>{e(c["title"])}</b><div class="muted">{c["seconds"]:.0f}s &middot; {_clip_needs(c)}</div>'
-            f'<div class="row" style="margin-top:6px"><a class="button primary" href="/clip/{c["id"]}">Open</a>'
+            f'<div class="card"><a href="/clip/{c["id"]}"><b>{e(c["title"])}</b></a>'
+            f'<div class="muted">{c["seconds"]:.0f}s &middot; {_clip_needs(c)}</div>'
+            f'<div class="row" style="margin-top:6px">'
             + (_delete_form(c["id"], back="/#clips") if c["state"] in ("waiting", "approved") else _hide_form(c["id"]))
             + '</div></div>'
             for c in items)
@@ -830,9 +822,11 @@ def _library(conn, settings: Settings) -> str:
                       f'({len(items)})</summary>{rows}</details>')
     working = ('<p class="muted"><b>Making clips now.</b> New ones appear here in a few minutes; this page refreshes by '
                'itself.</p>' if running else "")
-    return ('<section id="clips"><h2>Your clips</h2><p class="muted">Tap Open to watch a clip and do everything for it: '
-            'approve, download, copy the caption, save the post link, set the YouTube time.</p>'
-            f'{working}{"".join(blocks)}</section>')
+    waiting = sum(c["state"] == "waiting" for c in clips)
+    approve_all = ('<form method="post" action="/review/approve-all" style="margin-top:10px" onsubmit="return '
+                   f'confirm(\'Approve all {waiting} clips without watching them?\')"><input type="hidden" name="back" '
+                   f'value="/#clips"><button>Approve all {waiting}</button></form>' if waiting > 1 else "")
+    return f'<section id="clips"><h2>Your clips</h2>{working}{"".join(blocks)}{approve_all}</section>'
 
 
 def _posting_tools(c: dict, camp) -> str:
@@ -855,6 +849,10 @@ def _posting_tools(c: dict, camp) -> str:
                    f'The caption is copied for you.</p>'
                    f'<div class="row"><a class="button" href="{video}?download=1" download="clip-{c["id"]}.mp4">'
                    f'Download instead</a></div>' + NEXT_JS + f'<script>prepareClip("{video}");</script>')
+    if any(p["platform"] == "youtube" for p in ready):
+        out.append(f'<label>Title <small>for YouTube</small></label><div class="row"><input type="text" id="title-{c["id"]}" '
+                   f'readonly value="{e(c["title"])}" style="flex:1 1 200px"><button type="button" '
+                   f'onclick="copyText(\'title-{c["id"]}\', this)">Copy</button></div>')
     if ready:
         out.append(f'<label>Caption</label><textarea id="caption-{c["id"]}" readonly>{e(c["description"])}</textarea>'
                    f'<div class="row"><button type="button" onclick="copyText(\'caption-{c["id"]}\', this)">Copy caption</button></div>')
@@ -948,16 +946,20 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
              '<p class="muted">This clip\'s video has been removed.</p>')
     where = []
     for p in c["posts"]:
+        if p["status"] == "ready":
+            continue  # its own "Post it on ..." card below says so
         label = POST_STATUS_LABELS.get(p["status"], p["status"])
         when = f' &middot; {e(post_time_label(p["scheduled_at"]))}' if p["status"] == "queued" else ""
         link = f' &middot; {_link(p["url"], "open the post")}' if p["status"] == "posted" and p["url"] else ""
-        where.append(f'<li><b>{e(PLATFORM_NAMES.get(p["platform"], p["platform"]))}</b>: {e(label)}{when}{link}</li>')
+        views = f' &middot; {p["views"]:,} views' if p["status"] == "posted" and p.get("views") is not None else ""
+        where.append(f'<li><b>{e(PLATFORM_NAMES.get(p["platform"], p["platform"]))}</b>: {e(label)}{when}{views}{link}</li>')
     actions = []
     if c["has_video"]:
         actions.append(f'<button type="button" onclick="return saveClip(\'/media/{token}.mp4\', \'clip-{c["id"]}.mp4\')">'
                        f'Save to my gallery / Google Photos</button>' + SAVE_JS
                        + f'<script>prepareSave("/media/{token}.mp4", "clip-{c["id"]}.mp4");</script>')
-        actions.append(f'<a class="button" href="/media/{token}.mp4?download=1" download="clip-{c["id"]}.mp4">Download</a>')
+        if not any(p["status"] == "ready" for p in c["posts"]):  # Post it already has "Download instead"
+            actions.append(f'<a class="button" href="/media/{token}.mp4?download=1" download="clip-{c["id"]}.mp4">Download</a>')
     review = [p for p in c["posts"] if p["status"] == "review"]
     if review:
         platforms = [p["platform"] for p in review]
@@ -993,48 +995,12 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
         f'<p><a href="/#clips">&larr; Back to Your clips</a></p><h1>{e(c["title"])}</h1>'
         f'<div class="muted">{e(name)} &middot; {_clip_meta(c)}</div>'
         f'<section>{video}</section>'
-        f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>'
-        f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>'
+        # Post it shows the caption with a Copy button, so it isn't repeated above it
+        + ("" if posting else f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>')
+        + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
         + (f'<section>{_checklist_html(camp)}</section>' if camp and c["state"] in ("waiting", "approved") else "")
         + posting +
         f'<section><h2>What do you want to do?</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS)))
-
-
-def _review(conn, settings: Settings) -> str:
-    """Clips waiting for approval, each with a playable preview."""
-    waiting = pipeline.awaiting_review(conn)
-    if not waiting:
-        return ""
-    auto = pipeline.auto_platforms(conn)
-    e = html.escape
-    names = {c.id: c.name for c in campaigns.load(settings.data_dir)}
-    cards = []
-    for c in waiting:
-        cards.append(
-            f'<div class="card"><b>{e(c["title"])}</b>'
-            f'<div class="muted">{e(names.get(c["campaign_id"], c["campaign_id"] or "archive"))} &middot; {c["seconds"]:.0f}s &middot; AI score '
-            f'{e(str(c["ai_score"] or "?"))}/10</div>'
-            + (f'<div>On-screen hook: <b>{e(c["hook_text"])}</b></div>' if c.get("hook_text") else "")
-            + f'<video controls playsinline preload="metadata" src="/media/{e(c["media_token"])}.mp4"></video>'
-            f'<div class="desc">{e(c["description"])}</div>'
-            f'<div class="row"><a class="button" href="/media/{e(c["media_token"])}.mp4?download=1" '
-            f'download="clip-{c["id"]}.mp4">Download</a></div>'
-            f'<form method="post" action="/review/approve" style="margin-top:8px"><input type="hidden" name="id" '
-            f'value="{c["id"]}"><input type="hidden" name="choose" value="1"><div class="checks"><b>Post to:</b> {_platform_checks(c["platforms"].split(", "))}</div>'
-            + "".join(f'<label>{e(PLATFORM_NAMES.get(p, p))} posts at <small>(Eastern time)</small></label>'
-                      + _time_box("at", c["scheduled_at"]) for p in c["platforms"].split(", ") if p in auto)
-            +
-            f'<div class="row" style="margin-top:8px"><button class="primary">Approve</button></div></form>'
-            f'<div class="row" style="margin-top:8px">'
-            f'<form class="inline" method="post" action="/review/reject" onsubmit="return confirm(\'Reject this clip? It will '
-            f'be deleted.\')"><input type="hidden" name="id" value="{c["id"]}"><button>Reject</button></form>'
-            f'{_delete_form(c["id"])}</div>{_redo_form(c["id"])}</div>')
-    approve_all = ('<form method="post" action="/review/approve-all" style="margin-top:10px"><button>Approve all '
-                   f'{len(waiting)}</button></form>' if len(waiting) > 1 else "")
-    return (f'<section id="review"><h2>Waiting for your approval ({len(waiting)})</h2>'
-            f'<p class="muted">Watch each clip, then Approve it, Reject it, Delete it or Download it (Reject and Delete both remove it). Nothing posts until '
-            f'you approve it. Approved clips go out at their scheduled time.</p>'
-            f'{"".join(cards)}{approve_all}</section>')
 
 
 def local_input(scheduled_at: str | None, now: datetime | None = None) -> str:
@@ -1055,71 +1021,12 @@ def _delete_form(clip_id: int, back: str = "") -> str:
             f'It will not be posted.\')"><input type="hidden" name="id" value="{clip_id}">{keep}<button>Delete</button></form>')
 
 
-def _scheduled(conn, settings: Settings) -> str:
-    """Clips the engine posts by itself (YouTube), when, and a button to send one now."""
-    posts = pipeline.scheduled_posts(conn)
-    if not posts:
-        return ""
-    e = html.escape
-    names = {c.id: c.name for c in campaigns.load(settings.data_dir)}
-    rows = []
-    for p in posts:
-        when = post_time_label(p["scheduled_at"])
-        name = PLATFORM_NAMES.get(p["platform"], p["platform"])
-        rows.append(
-            f'<div class="card"><b>{e(p["title"])}</b>'
-            f'<div class="muted">{e(name)} &middot; {e(names.get(p["campaign_id"], p["campaign_id"] or "archive"))}'
-            f' &middot; {"posting within 5 minutes" if when == "now" else "posts automatically " + e(when)}</div>'
-            + f'<form method="post" action="/post/schedule" style="margin-top:6px"><input type="hidden" name="id" '
-              f'value="{p["id"]}"><label>{e(name)} posts at <small>(Eastern time)</small></label>'
-              f'<div class="row">{_time_box("at", p["scheduled_at"])}<button class="primary">Set time</button></div></form>'
-            + ('' if when == "now" else
-               f'<form method="post" action="/post/now" style="margin-top:6px"><input type="hidden" name="id" '
-               f'value="{p["id"]}"><button>Post now</button></form>')
-            + '<div class="row" style="margin-top:6px">'
-            + (f'<a class="button" href="/media/{e(p["media_token"])}.mp4?download=1" download="clip-{p["clip_id"]}.mp4">'
-               f'Download</a>' if p["media_token"] else '')
-            + f'{_delete_form(p["clip_id"])}</div>'
-            + '</div>')
-    return (f'<section id="scheduled"><h2>Posting automatically ({len(posts)})</h2>'
-            f'<p class="muted">Each one goes out by itself at the time shown. Change the time with Set time, or tap Post '
-            f'now to send it sooner.</p>{"".join(rows)}</section>')
-
-
 def _again_question(platform: str) -> str:
     """The are-you-sure for Post again, as a quoted JavaScript string for an onsubmit attribute."""
     name = PLATFORM_NAMES.get(platform, platform)
     text = (f"Post this clip again on {name}? It goes up publicly within 5 minutes." if platform == "youtube" else
             f"Post this clip again on {name}? It goes back under Ready to post.")
     return html.escape(json.dumps(text))
-
-
-def _repost(conn, settings: Settings) -> str:
-    """Post a recent campaign clip again, for example when a campaign's submit window was missed."""
-    clips = pipeline.repostable(conn)
-    if not clips:
-        return ""
-    e = html.escape
-    names = {c.id: c.name for c in campaigns.load(settings.data_dir)}
-    rows = []
-    for c in clips:
-        buttons = "".join(
-            f'<form method="post" action="/repost" class="inline" onsubmit="return confirm({_again_question(p)})">'
-            f'<input type="hidden" name="id" value="{c["id"]}">'
-            f'<input type="hidden" name="platform" value="{p}"><button>Post again on {e(PLATFORM_NAMES.get(p, p))}</button></form> '
-            for p in c["platforms"])
-        rows.append(f'<div class="card"><b>{e(c["title"])}</b>'
-                    f'<div class="muted">{e(names.get(c["campaign_id"], c["campaign_id"]))} &middot; '
-                    f'{c["left"]} more post{"s" if c["left"] != 1 else ""} allowed</div>'
-                    f'<div class="row" style="margin-top:6px">{buttons}'
-                    f'<form class="inline" method="post" action="/clip/delete-video" onsubmit="return confirm(\'Delete this '
-                    f'video for good? You will not be able to post it again.\')"><input type="hidden" name="id" '
-                    f'value="{c["id"]}"><button>Delete video</button></form></div></div>')
-    return ('<section id="repost"><h2>Post a clip again</h2>'
-            '<p class="muted">For when you missed a campaign\'s submit window (some only take a post submitted within '
-            '30 minutes), or lost the post. Tap one and it appears under Ready to post. Leave the earlier post up: '
-            f'campaigns can reject removed posts. Clips are kept {pipeline.REPOST_DAYS} days, up to '
-            f'{pipeline.MAX_POSTS_PER_CLIP} posts each.</p>' + "".join(rows) + '</section>')
 
 
 COPY_JS = """<script>
@@ -1161,58 +1068,9 @@ def post_time_label(scheduled_at: str | None, now: datetime | None = None) -> st
     return local.strftime("%a %-I:%M%p").replace("AM", "am").replace("PM", "pm") + " ET"
 
 
-def _ready(conn, settings: Settings) -> str:
-    """Approved clips for you to post from your phone, with copy buttons and a link box per platform."""
-    clips = pipeline.ready_to_post(conn)
-    if not clips:
-        return ""
-    e = html.escape
-    camps = campaigns.by_id(campaigns.load(settings.data_dir))
-    names = {i: camp.name for i, camp in camps.items()}
-    cards = []
-    for c in clips:
-        cid = c["id"]
-        when = post_time_label(c["scheduled_at"])
-        platforms_html = []
-        for p in c["posts"]:
-            name = PLATFORM_NAMES.get(p["platform"], p["platform"])
-            platforms_html.append(
-                f'<div class="card"><b>{name}</b><div class="muted">{e(app_tip(p["platform"], camps.get(c["campaign_id"])))}</div>'
-                f'<form method="post" action="/manual/save" class="row" style="margin-top:6px">'
-                f'<input type="hidden" name="id" value="{p["id"]}">'
-                f'<input type="url" name="url" required placeholder="Paste your {name} post link" style="flex:1 1 200px">'
-                f'<button class="primary">Save link</button></form>'
-                f'<form method="post" action="/manual/skip" style="margin-top:6px"><input type="hidden" name="id" '
-                f'value="{p["id"]}"><button>Not posting on {name}</button></form></div>')
-        caption = c["description"]
-        cards.append(
-            f'<div class="card"><b>{e(c["title"])}</b>'
-            f'<div class="muted">{e(names.get(c["campaign_id"], c["campaign_id"] or "archive"))}'
-            f'{" &middot; best time to post: " + when if when else ""}</div>'
-            f'<video controls playsinline preload="metadata" src="/media/{e(c["media_token"])}.mp4"></video>'
-            f'<div class="row"><a class="button" href="/media/{e(c["media_token"])}.mp4?download=1" '
-            f'download="clip-{cid}.mp4">Download video</a>{_delete_form(cid)}</div>'
-            f'<p class="muted" style="font-size:13px">iPhone: if the download doesn\'t go to Photos, open the '
-            f'video, tap Share, then Save Video.</p>'
-            f'<label>Title <small>for YouTube</small></label>'
-            f'<div class="row"><input type="text" id="title-{cid}" readonly value="{e(c["title"])}" style="flex:1 1 200px">'
-            f'<button type="button" onclick="copyText(\'title-{cid}\', this)">Copy</button></div>'
-            + _checklist_html(camps.get(c["campaign_id"])) +
-            f'<label>Caption <small>includes the hashtags, required tags and #ad</small></label>'
-            f'<textarea id="caption-{cid}" readonly>{e(caption)}</textarea>'
-            f'<div class="row"><button type="button" onclick="copyText(\'caption-{cid}\', this)">Copy caption</button></div>'
-            f'{"".join(platforms_html)}</div>')
-    return (f'<section id="ready"><h2>Ready to post from your phone ({len(clips)})</h2>'
-            f'<p class="muted">Download the video, post it in each app with the caption, then paste the post\'s link '
-            f'here so the engine can track its views. Unposted clips are dropped after 7 days. Some campaigns only accept a '
-            f'post submitted within 30 minutes: post, copy the link, submit it on the campaign page first, then save it here.</p>'
-            f'{"".join(cards)}{COPY_JS}</section>')
-
-
 def _youtube_card(conn, settings: Settings) -> str:
     e = html.escape
     connected = bool(youtube.stored_token(conn, settings))
-    auto = youtube.auto_posting_on(conn)
     if not (settings.youtube_client_id and settings.youtube_client_secret):
         body = ('<div class="muted">To connect: in Railway Variables add <code>YOUTUBE_CLIENT_ID</code> and '
                 '<code>YOUTUBE_CLIENT_SECRET</code> from Google Cloud, with this redirect address: '
@@ -1243,18 +1101,16 @@ def _youtube_card(conn, settings: Settings) -> str:
 
 def setup_steps(conn, settings: Settings) -> list[tuple[str, bool, str]]:
     """(step, done, how to do it) for everything needed before clips go out."""
-    connected = bool(youtube.stored_token(conn, settings))
     decided = conn.execute("SELECT 1 FROM posts WHERE status != 'review' LIMIT 1").fetchone() is not None
     return [
         ("Add your Claude API key", bool(os.environ.get("ANTHROPIC_API_KEY")),
          "Create a key at console.anthropic.com (API Keys) and set a monthly spending limit. In Railway, open "
          "clip-engine, Variables, and add it as ANTHROPIC_API_KEY."),
-        ("Connect YouTube", connected, '<a class="button" href="/connect/youtube">Connect YouTube</a>'),
         ("Add a campaign", bool(campaigns.load(settings.data_dir)),
          'Join a clipping campaign (for example on Whop), then fill in <a href="#campaigns">Add a campaign</a>.'),
         ("Approve your first clip", decided,
          '<form class="inline" method="post" action="/run"><button>Make clips now</button></form> '
-         "then approve the best ones under Waiting for your approval. The first clips take about 15 minutes."),
+         "then open each new clip under Clips and approve the best ones. The first clips take about 15 minutes."),
     ]
 
 
@@ -1284,25 +1140,27 @@ def _settings(conn, settings: Settings) -> str:
     review_on = pipeline.review_mode(conn)
     ramp_on = db.get(conn, "ramp", "on") == "on"
     limit = pipeline.daily_clip_limit(conn, settings)
+    posting = (f'<div class="card"><b>Posting:</b> {html.escape(modes)}<div class="muted">A platform switches to '
+               f'automatic when its posting connection is added in Railway.</div></div>' if auto else "")
     return (
-        _youtube_card(conn, settings) +
         f'<div class="card"><b>Post new clips to:</b><form method="post" action="/settings/post-to">'
         f'<div class="checks" style="margin-top:6px">{_platform_checks(list(PLATFORM_NAMES), pipeline.post_to(conn))}</div>'
         f'<button style="margin-top:8px">Save</button></form>'
         f'<div class="muted">Every new clip is made for each ticked account (if its campaign pays there). You can '
         f'still untick an account on a single clip before approving it.</div></div>'
-        f'<div class="card"><b>Posting:</b> {html.escape(modes)}<div class="muted">A platform switches to '
-        f'automatic when its posting connection is added in Railway.</div></div>'
+        + posting +
         f'<div class="card"><b>Review clips before posting:</b> '
         f'{"<span class=good>on</span>" if review_on else "<span class=bad>off</span>"}'
-        f'<div class="muted">On: every clip waits for you to approve it. Off: clips post automatically.</div>'
+        f'<div class="muted">On: every new clip waits for you to approve it. Off: new clips skip that step and go '
+        f'straight to posting.</div>'
         f'<form method="post" action="/settings/review" style="margin-top:8px"><button>'
-        f'{"Turn off (post automatically)" if review_on else "Turn on"}</button></form></div>'
+        f'{"Turn off" if review_on else "Turn on"}</button></form></div>'
         f'<div class="card"><b>Gradual start:</b> {"on" if ramp_on else "off"} &middot; up to {limit} clips today'
         f'<div class="muted">Protects new accounts from looking like spam: 4 clips a day in week 1, '
         f'then {settings.max_clips_per_day}.</div>'
         f'<form method="post" action="/settings/ramp" style="margin-top:8px"><button>'
-        f'{"Turn off" if ramp_on else "Turn on"}</button></form></div>')
+        f'{"Turn off" if ramp_on else "Turn on"}</button></form></div>'
+        f'<details class="card"><summary>YouTube view counts (optional)</summary>{_youtube_card(conn, settings)}</details>')
 
 
 def render(conn, settings: Settings, notice: str = "", error: str = "", form_values: dict | None = None,
@@ -1311,27 +1169,13 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
     paused = db.get(conn, "paused") == "1"
     earn = pipeline.earnings(conn, settings)
     totals = conn.execute(
-        "SELECT COALESCE(SUM(views), 0) AS views, SUM(status = 'posted') AS posted, SUM(status = 'queued') AS queued"
+        "SELECT COALESCE(SUM(views), 0) AS views, SUM(status = 'posted') AS posted"
         " FROM posts").fetchone()
     pending = pipeline.pending_submissions(conn)
     pending_html = _label_todo(conn) + (_submissions(pending, settings, conn) if pending else '<p class="muted">Nothing waiting.</p>')
     if len(pending) > 1:
         pending_html += '<form method="post" action="/submitted" style="margin-top:10px"><button>Mark all submitted</button></form>'
-    clips = conn.execute(
-        "SELECT c.id, c.title, c.created_at, c.ai_score, c.campaign_id,"
-        " GROUP_CONCAT(p.platform || ':' || p.status || ':' || COALESCE(p.views, 0) || ':' || COALESCE(p.url, ''), '|') AS posts"
-        " FROM clips c LEFT JOIN posts p ON p.clip_id = c.id GROUP BY c.id ORDER BY c.id DESC LIMIT 25").fetchall()
-    clip_rows = []
-    for c in clips:
-        parts = []
-        for p in (c["posts"] or "").split("|"):
-            if not p:
-                continue
-            platform, status, views, url = p.split(":", 3)
-            label = f"{platform} {views}" if status == "posted" else f"{platform} ({status})"
-            parts.append(_link(url, label))
-        clip_rows.append([e(c["created_at"][5:16]), e(c["title"]), e(str(c["ai_score"] or "")),
-                          e(c["campaign_id"] or "archive"), " · ".join(parts)])
+    board = strategy.leaderboard(conn)
     errors = conn.execute("SELECT platform, error, scheduled_at FROM posts WHERE error IS NOT NULL"
                           " ORDER BY id DESC LIMIT 8").fetchall()
     if edit_id and form_values is None:
@@ -1346,10 +1190,6 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         banner=banner,
         start=_getting_started(conn, settings),
         library=_library(conn, settings),
-        review=_review(conn, settings),
-        ready=_ready(conn, settings),
-        scheduled=_scheduled(conn, settings),
-        repost=_repost(conn, settings),
         settings_html=_settings(conn, settings),
         campaigns=_campaign_rows(settings),
         own_video=_own_video(conn, settings),
@@ -1362,21 +1202,22 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         next=_next_task(conn, settings, pick),
         state="paused" if paused else "running", state_class="bad" if paused else "good",
         earned=f"{sum(r['estimated_usd'] for r in earn):,.2f}", views=f"{totals['views']:,}",
-        posted=totals["posted"] or 0, queued=totals["queued"] or 0,
+        posted=totals["posted"] or 0,
         toggle="resume" if paused else "pause", toggle_label="Resume" if paused else "Pause",
         pending=pending_html,
         trending=_trending(conn),
+        # the per-campaign table only when there is more than one campaign to compare
         earnings=_table(["Campaign", "Clips", "Posts", "Views", "Est. $"],
                         [[e(r["campaign"]), str(r["clips"]), str(r["posts"]), f"{r['views']:,}",
-                          f"{r['estimated_usd']:,.2f}"] for r in earn], "No campaign posts yet."),
-        strategy=_table(["Choice", "Option", "Tried", "Score"],
-                        [[e(DIMENSIONS.get(r["dimension"], r["dimension"])), e(_arm_label(r["dimension"], r["arm"])),
-                          str(r["n"]), f"{r['mean']:.2f}"]
-                         for r in strategy.leaderboard(conn)], "Learning starts once the first clips are 48 hours old."),
-        clips=_table(["Made", "Title", "AI score", "Campaign", "Posts (views)"], clip_rows, "No clips yet."),
-        errors=_table(["Platform", "Error", "When"],
-                      [[e(r["platform"]), e((r["error"] or "")[:160]), e(r["scheduled_at"])] for r in errors],
-                      "None."),
+                          f"{r['estimated_usd']:,.2f}"] for r in earn], "") if len(earn) > 1 else "",
+        strategy=('<section><h2>What\'s working (higher score = more views and earnings)</h2>' + _table(
+            ["Choice", "Option", "Tried", "Score"],
+            [[e(DIMENSIONS.get(r["dimension"], r["dimension"])), e(_arm_label(r["dimension"], r["arm"])),
+              str(r["n"]), f"{r['mean']:.2f}"] for r in board], "") + '</section>') if board else "",
+        errors=('<section><h2>Recent problems</h2>' + _table(
+            ["Platform", "Error", "When"],
+            [[e(r["platform"]), e((r["error"] or "")[:160]), e(r["scheduled_at"])] for r in errors], "")
+            + '</section>') if errors else "",
     )
 
 
