@@ -109,7 +109,11 @@ section {{ background:var(--card); border:1px solid var(--line); border-radius:1
 table {{ width:100%; border-collapse:collapse; font-size:14px; }} td,th {{ text-align:left; padding:6px 8px; border-top:1px solid var(--line); white-space:nowrap; }}
 th {{ color:var(--muted); font-weight:600; border-top:0; }} a {{ color:var(--accent); }}
 button {{ font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); }}
-button.primary {{ background:var(--accent); color:#fff; border-color:var(--accent); }}
+button, a.button {{ min-height:44px; box-sizing:border-box; }}
+input[type=file] {{ width:100%; font:inherit; }}
+input[type=file]::file-selector-button {{ font:inherit; min-height:44px; padding:8px 14px; margin-right:10px; border-radius:8px;
+  border:1px solid var(--line); background:var(--card); color:var(--text); }}
+button.primary, a.button.primary {{ background:var(--accent); color:#fff; border-color:var(--accent); }}
 .bad {{ color:var(--bad); }} .good {{ color:var(--good); }} .muted {{ color:var(--muted); }}
 label {{ display:block; margin:10px 0 4px; font-weight:600; font-size:14px; }} label small {{ font-weight:400; color:var(--muted); }}
 input[type=text], input[type=url], input[type=date], textarea {{ width:100%; box-sizing:border-box; font:inherit; padding:9px 10px;
@@ -121,6 +125,14 @@ summary {{ cursor:pointer; font-weight:600; color:var(--accent); }} form.inline 
 video {{ width:100%; max-width:280px; aspect-ratio:9/16; object-fit:contain; border-radius:10px; background:#000; display:block; margin:8px 0; }}
 .desc {{ white-space:pre-wrap; font-size:13px; color:var(--muted); }}
 a.button {{ display:inline-block; padding:8px 14px; border-radius:8px; border:1px solid var(--line); text-decoration:none; }}
+video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }}
+.two {{ display:flex; gap:8px; }} .two form {{ flex:1; }}
+a.clip {{ display:flex; gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--line); text-decoration:none; color:var(--text); }}
+summary + a.clip {{ border-top:0; }} a.clip span {{ flex:1; }} a.clip small {{ display:block; font-size:14px; color:var(--muted); }}
+a.clip video, a.clip u {{ width:54px; height:96px; flex:none; margin:0; border-radius:8px; background:#000; pointer-events:none; }}
+a.clip em {{ font-style:normal; font-size:22px; color:var(--muted); }}
+details.fold {{ background:var(--card); border:1px solid var(--line); border-radius:12px; margin:12px 0; padding:0 14px; overflow-x:auto; }}
+details.fold > summary {{ padding:14px 0; font-size:16px; color:var(--text); }} details.fold[open] {{ padding-bottom:14px; }}
 .tab {{ display:block; }} body.js .tab {{ display:none; }} body.js .tab.on {{ display:block; }}
 main {{ padding-bottom:84px; }}
 #tabs {{ position:fixed; left:0; right:0; bottom:0; display:flex; background:var(--card); border-top:1px solid var(--line);
@@ -137,10 +149,7 @@ main {{ padding-bottom:84px; }}
 {next}
 {todo}
 {start}
-<section><div class="row">
-<form method="post" action="/{toggle}"><button class="primary">{toggle_label}</button></form>
-<form method="post" action="/run"><button>Make clips now</button></form>
-</div>{status}</section>
+{engine_note}
 </div>
 <div class="tab" id="tab-add">
 {own_video}
@@ -152,16 +161,20 @@ main {{ padding-bottom:84px; }}
 <section id="links"><h2>Links to submit</h2>{pending}</section>
 </div>
 <div class="tab" id="tab-more">
-<section id="campaigns"><h2>Campaigns</h2>{campaigns}{campaign_form}</section>
-<section id="earnings"><h2>Earnings</h2><div class="row">
+<details class="fold" id="campaigns"{campaigns_open}><summary>Campaigns</summary>{campaigns}{campaign_form}</details>
+<details class="fold" id="earnings"><summary>Earnings: ${earned}</summary><div class="row">
 <div class="stat"><b>${earned}</b><span>estimated earnings</span></div>
 <div class="stat"><b>{views}</b><span>views</span></div>
 <div class="stat"><b>{posted}</b><span>posts live</span></div>
-</div>{earnings}</section>
-<section><h2>Trending now</h2>{trending}</section>
+</div>{earnings}</details>
+<details class="fold"><summary>Trending now</summary>{trending}</details>
 {strategy}
 {errors}
-<section id="settings"><h2>Settings</h2>{settings_html}</section>
+<details class="fold" id="settings"><summary>Settings</summary>{settings_html}</details>
+<section><div class="row">
+<form method="post" action="/run"><button>Look for new clips now</button></form>
+<form method="post" action="/{toggle}"><button>{toggle_label}</button></form>
+</div><p class="muted">Videos you add start by themselves. Use these only to check your campaigns' own videos early, or to stop everything for a while.</p></section>
 </div>
 <nav id="tabs">
 <a href="#tab-home" data-tab="home"><b>&#127968;</b>Home</a>
@@ -184,7 +197,7 @@ main {{ padding-bottom:84px; }}
     if (hash.indexOf('#tab-') === 0) {{ show(hash.slice(5)); return; }}
     var t = document.querySelector(hash);
     if (!t) {{ show('home'); return; }}
-    var d = t.closest('details'); if (d) d.open = true;
+    for (var d = t.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
     var tab = t.closest('.tab'); show(tab ? tab.id.slice(4) : 'home');
     t.scrollIntoView();
   }}
@@ -197,6 +210,14 @@ main {{ padding-bottom:84px; }}
   }});
   window.addEventListener('hashchange', function () {{ openFor(location.hash); }});
   openFor(location.hash);
+  // Clip pictures load only once they are on screen (saves phone data).
+  var thumbs = document.querySelectorAll('video[data-src]');
+  if (window.IntersectionObserver) {{
+    var seen = new IntersectionObserver(function (items) {{ items.forEach(function (i) {{
+      if (i.isIntersecting) {{ i.target.src = i.target.getAttribute('data-src'); seen.unobserve(i.target); }}
+    }}); }});
+    thumbs.forEach(function (v) {{ seen.observe(v); }});
+  }}
 }})();
 </script>
 </main></body></html>"""
@@ -357,14 +378,15 @@ function shareClip(captionId, downloadUrl) {
   }
   return false;
 }
+function typeLink(f) { f.querySelector('details').open = true; f.url.focus(); }
 function pasteLink(formId) {
   var f = document.getElementById(formId);
-  if (!(navigator.clipboard && navigator.clipboard.readText)) { f.url.focus(); return false; }
+  if (!(navigator.clipboard && navigator.clipboard.readText)) { typeLink(f); return false; }
   navigator.clipboard.readText().then(function (t) {
     var m = (t || '').match(/https?:\\/\\/\\S+/);
     if (m) { f.url.value = m[0]; f.submit(); }
     else { alert('First copy the post link: in the app tap Share, then Copy link. Then tap this button again.'); }
-  }).catch(function () { f.url.focus(); });
+  }).catch(function () { typeLink(f); });
   return false;
 }
 function copyAndOpen(link, page) {
@@ -439,6 +461,20 @@ def _pager(pick: int, total: int) -> str:
             f'<b>{pick + 1} of {total}</b>{nxt}</div>')
 
 
+def _link_step(p: dict, back: str) -> str:
+    """Step 2 of posting by hand: hand over the post's link (one tap from the clipboard, or typed), or skip the app."""
+    name = html.escape(PLATFORM_NAMES.get(p["platform"], p["platform"]))
+    keep = f'<input type="hidden" name="id" value="{p["id"]}"><input type="hidden" name="back" value="{back}">'
+    form = f'link-form-{p["id"]}'
+    return (f'<form id="{form}" method="post" action="/manual/save">{keep}'
+            f'<button type="button" {BIG} onclick="return pasteLink(\'{form}\')">2. Paste my {name} link</button>'
+            f'<p class="muted">After posting: in {name} tap <b>Share</b>, <b>Copy link</b>, then come back and tap this.</p>'
+            f'<details><summary>Type the link instead</summary><div class="row" style="margin-top:8px">'
+            f'<input type="url" name="url" required placeholder="Paste your {name} post link" style="flex:1 1 200px">'
+            f'<button>Save link</button></div></details></form>'
+            f'<form class="skip" method="post" action="/manual/skip">{keep}<button>Not posting on {name}</button></form>')
+
+
 def _next_task(conn, settings: Settings, pick: int = 0) -> str:
     """The single next thing to do, with big buttons. `pick` is which waiting clip to show (0 is the first)."""
     e = html.escape
@@ -470,13 +506,14 @@ def _next_task(conn, settings: Settings, pick: int = 0) -> str:
         c = waiting[pick]
         return card("Do you want to post this clip?", (
             _pager(pick, len(waiting)) +
-            f'<video controls playsinline preload="metadata" style="width:100%;max-height:60vh;background:#000" '
+            f'<video class="fit" controls playsinline preload="metadata" '
             f'src="/media/{e(c["media_token"])}.mp4"></video>'
             f'<p><b>{e(c["title"])}</b></p>'
+            f'<div class="two"><form method="post" action="/review/reject" onsubmit="return confirm(\'Delete this clip?\')">'
+            f'<input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/">'
+            f'<button {BIG}>&#128078; Delete</button></form>'
             f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
-            f'<input type="hidden" name="back" value="/"><button class="primary" {BIG}>&#128077; Yes, post it</button></form>'
-            f'<form method="post" action="/review/reject"><input type="hidden" name="id" value="{c["id"]}">'
-            f'<input type="hidden" name="back" value="/"><button {BIG}>&#128078; No, delete it</button></form>'
+            f'<input type="hidden" name="back" value="/"><button class="primary" {BIG}>&#128077; Post it</button></form></div>'
             + _redo_form(c["id"])))
 
     # 3. A clip to post from the phone
@@ -491,20 +528,13 @@ def _next_task(conn, settings: Settings, pick: int = 0) -> str:
         rules = _short_rules(camp)
         return card(f"Post this clip on {e(name)}", (
             _pager(pick, len(ready)) +
-            f'<video controls playsinline preload="metadata" style="width:100%;max-height:45vh;background:#000" src="{video}"></video>'
+            f'<video class="fit" controls playsinline preload="metadata" src="{video}"></video>'
             f'<textarea id="next-caption" readonly style="display:none">{e(c["description"])}</textarea>'
             f'<button id="share-btn" class="primary" {BIG} disabled data-label="1. Share to {e(name)}" '
             f'onclick="return shareClip(\'next-caption\', \'{video}?download=1\')">Getting the video ready&hellip;</button>'
-            f'<p class="muted">Pick <b>{e(name)}</b> in the list that opens. The caption is already copied: in {e(name)} tap '
-            f'<b>Next</b>, hold the caption box and tap <b>Paste</b>, then tap <b>Post</b>. {rules}</p>'
-            f'<form id="link-form" method="post" action="/manual/save"><input type="hidden" name="id" value="{p["id"]}">'
-            f'<input type="hidden" name="back" value="/">'
-            f'<button type="button" {BIG} onclick="return pasteLink(\'link-form\')">2. Paste my {e(name)} link</button>'
-            f'<p class="muted">After posting, in {e(name)} tap <b>Share</b>, then <b>Copy link</b>, come back and tap the button '
-            f'above. Or paste it here:</p><div class="row"><input type="url" name="url" placeholder="https://" '
-            f'style="flex:1 1 200px"><button>Save</button></div></form>'
-            f'<form method="post" action="/manual/skip" style="margin-top:8px"><input type="hidden" name="id" value="{p["id"]}">'
-            f'<input type="hidden" name="back" value="/"><button>Skip: not posting this on {e(name)}</button></form>'
+            f'<p class="muted">Pick <b>{e(name)}</b>, hold the caption box, tap <b>Paste</b> (it is already copied), then '
+            f'<b>Post</b>. {rules}</p>'
+            + _link_step(p, "/")
             + NEXT_JS + f'<script>prepareClip("{video}");</script>'))
 
     # 4. Clips being made, or nothing to do
@@ -575,6 +605,15 @@ def _status(conn) -> str:
     css = {"running": "", "done": "good", "failed": "bad"}.get(s["state"], "muted")
     return (f'<div id="status" class="{css}" style="margin-top:10px">{html.escape(s["text"])}</div>'
             + (REFRESH_JS if s["state"] == "running" else ""))
+
+
+def _engine_note(conn, paused: bool) -> str:
+    """Home's last box: what clip-making is doing, and Resume when everything is paused (Pause itself is under More)."""
+    status = _status(conn)
+    if paused:
+        status = ('<p><b class="bad">Paused.</b> No clips are being made.</p><form method="post" action="/resume">'
+                  f'<button class="primary">Resume</button></form>{status}')
+    return f'<section>{status}</section>' if status else ""
 
 
 def _own_video(conn, settings: Settings) -> str:
@@ -811,12 +850,12 @@ def _library(conn, settings: Settings) -> str:
         groups.setdefault(c["campaign_id"] or "", []).append(c)
     blocks = []
     for campaign_id, items in groups.items():
+        items.sort(key=lambda c: c["state"] == "posted")  # what still needs you comes first
         rows = "".join(
-            f'<div class="card"><a href="/clip/{c["id"]}"><b>{e(c["title"])}</b></a>'
-            f'<div class="muted">{c["seconds"]:.0f}s &middot; {_clip_needs(c)}</div>'
-            f'<div class="row" style="margin-top:6px">'
-            + (_delete_form(c["id"], back="/#clips") if c["state"] in ("waiting", "approved") else _hide_form(c["id"]))
-            + '</div></div>'
+            f'<a class="clip" href="/clip/{c["id"]}">'
+            + (f'<video muted playsinline preload="metadata" data-src="/media/{e(c["media_token"])}.mp4#t=0.5"></video>'
+               if c["has_video"] and c["media_token"] else '<u></u>')
+            + f'<span><b>{e(c["title"])}</b><small>{_clip_needs(c)} &middot; {c["seconds"]:.0f}s</small></span><em>&#8250;</em></a>'
             for c in items)
         blocks.append(f'<details open><summary>{e(names.get(campaign_id, campaign_id or "Other clips"))} '
                       f'({len(items)})</summary>{rows}</details>')
@@ -859,12 +898,9 @@ def _posting_tools(c: dict, camp) -> str:
     for p in ready:
         name = PLATFORM_NAMES.get(p["platform"], p["platform"])
         out.append(
-            f'<div class="card"><b>Post it on {e(name)}</b><div class="muted">{e(app_tip(p["platform"], camp))}</div>'
-            f'<form method="post" action="/manual/save" class="row" style="margin-top:6px"><input type="hidden" name="id" '
-            f'value="{p["id"]}">{back}<input type="url" name="url" required placeholder="Paste your {e(name)} post link" '
-            f'style="flex:1 1 200px"><button class="primary">Save link</button></form>'
-            f'<form method="post" action="/manual/skip" style="margin-top:6px"><input type="hidden" name="id" value="{p["id"]}">'
-            f'{back}<button>Not posting on {e(name)}</button></form></div>')
+            f'<div class="card"><b>Post it on {e(name)}</b>{_link_step(p, f"/clip/{c['id']}")}'
+            f'<details style="margin-top:8px"><summary>How to post on {e(name)}</summary>'
+            f'<p class="muted">{e(app_tip(p["platform"], camp))}</p></details></div>')
     for p in queued:
         name = PLATFORM_NAMES.get(p["platform"], p["platform"])
         out.append(
@@ -941,13 +977,13 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
     name = camp.name if camp else (c["campaign_id"] or "")
     auto = pipeline.auto_platforms(conn)
     token = e(c["media_token"] or "")
-    video = (f'<video controls playsinline preload="metadata" style="width:100%;max-height:70vh;background:#000" '
+    video = (f'<video class="fit" controls playsinline preload="metadata" '
              f'src="/media/{token}.mp4"></video>' if c["has_video"] else
              '<p class="muted">This clip\'s video has been removed.</p>')
     where = []
     for p in c["posts"]:
-        if p["status"] == "ready":
-            continue  # its own "Post it on ..." card below says so
+        if p["status"] in ("ready", "review"):
+            continue  # the "Post it on ..." card, or the "Post to" boxes, already say so
         label = POST_STATUS_LABELS.get(p["status"], p["status"])
         when = f' &middot; {e(post_time_label(p["scheduled_at"]))}' if p["status"] == "queued" else ""
         link = f' &middot; {_link(p["url"], "open the post")}' if p["status"] == "posted" and p["url"] else ""
@@ -961,21 +997,21 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
         if not any(p["status"] == "ready" for p in c["posts"]):  # Post it already has "Download instead"
             actions.append(f'<a class="button" href="/media/{token}.mp4?download=1" download="clip-{c["id"]}.mp4">Download</a>')
     review = [p for p in c["posts"] if p["status"] == "review"]
+    decide = ""
     if review:
         platforms = [p["platform"] for p in review]
         first = min(p["scheduled_at"] for p in review)
         times = "".join(f'<label>{e(PLATFORM_NAMES.get(p, p))} posts at <small>(Eastern time)</small></label>'
                         + _time_box("at", first) for p in platforms if p in auto)
-        actions.insert(0, (
-            f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
+        decide = (
+            f'<section><h2 style="font-size:17px;color:var(--text)">Do you want to post this clip?</h2><form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
             f'<input type="hidden" name="choose" value="1"><input type="hidden" name="back" value="/clip/{c["id"]}">'
             f'<div class="checks"><b>Post to:</b> {_platform_checks(platforms)}</div>{times}'
-            f'<div class="row" style="margin-top:8px"><button class="primary">Approve</button></div></form>'))
-        actions.append(f'<form class="inline" method="post" action="/review/reject" onsubmit="return confirm(\'Reject '
-                       f'this clip? It will be deleted.\')"><input type="hidden" name="id" value="{c["id"]}">'
-                       f'<input type="hidden" name="back" value="/#clips"><button>Reject</button></form>')
-        actions.append(_redo_form(c["id"], back="/"))
-    if c["state"] in ("waiting", "approved"):
+            f'<div class="row" style="margin-top:8px"><button class="primary" {BIG}>&#128077; Yes, post it</button></div></form>'
+            f'<form method="post" action="/review/reject" onsubmit="return confirm(\'Delete this clip?\')">'
+            f'<input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/#clips">'
+            f'<button {BIG}>&#128078; No, delete it</button></form>{_redo_form(c["id"], back="/")}</section>')
+    if c["state"] == "approved":
         actions.append(_delete_form(c["id"], back="/#clips"))
     posting = _posting_tools(c, camp)
     if c["state"] == "posted":
@@ -994,13 +1030,13 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
     return (CLIP_PAGE.replace("{title}", e(c["title"])).replace("{body}", (
         f'<p><a href="/#clips">&larr; Back to Your clips</a></p><h1>{e(c["title"])}</h1>'
         f'<div class="muted">{e(name)} &middot; {_clip_meta(c)}</div>'
-        f'<section>{video}</section>'
+        f'<section>{video}</section>{decide}'
         # Post it shows the caption with a Copy button, so it isn't repeated above it
         + ("" if posting else f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>')
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
-        + (f'<section>{_checklist_html(camp)}</section>' if camp and c["state"] in ("waiting", "approved") else "")
+        + (f'<section>{_checklist_html(camp)}</section>' if camp and c["state"] == "approved" else "")
         + posting +
-        f'<section><h2>What do you want to do?</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS)))
+        f'<section><h2>More</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS)))
 
 
 def local_input(scheduled_at: str | None, now: datetime | None = None) -> str:
@@ -1195,7 +1231,8 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         own_video=_own_video(conn, settings),
         campaign_form=_campaign_form(form_values, editing=bool(form_values and form_values.get("id")),
                                      open_form=bool(form_values) or not campaigns.load(settings.data_dir)),
-        status=_status(conn),
+        engine_note=_engine_note(conn, paused),
+        campaigns_open=" open" if form_values or not campaigns.load(settings.data_dir) else "",
         todo=_todo(conn, settings),
         nav_clips=_badge(len(pipeline.awaiting_review(conn)) + sum(len(c['posts']) for c in pipeline.ready_to_post(conn))),
         nav_links=_badge(len(pending)),
@@ -1210,14 +1247,14 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         earnings=_table(["Campaign", "Clips", "Posts", "Views", "Est. $"],
                         [[e(r["campaign"]), str(r["clips"]), str(r["posts"]), f"{r['views']:,}",
                           f"{r['estimated_usd']:,.2f}"] for r in earn], "") if len(earn) > 1 else "",
-        strategy=('<section><h2>What\'s working (higher score = more views and earnings)</h2>' + _table(
+        strategy=('<details class="fold"><summary>What\'s working</summary><p class="muted">Higher score = more views and earnings.</p>' + _table(
             ["Choice", "Option", "Tried", "Score"],
             [[e(DIMENSIONS.get(r["dimension"], r["dimension"])), e(_arm_label(r["dimension"], r["arm"])),
-              str(r["n"]), f"{r['mean']:.2f}"] for r in board], "") + '</section>') if board else "",
-        errors=('<section><h2>Recent problems</h2>' + _table(
+              str(r["n"]), f"{r['mean']:.2f}"] for r in board], "") + '</details>') if board else "",
+        errors=(f'<details class="fold"><summary>Recent problems ({len(errors)})</summary>' + _table(
             ["Platform", "Error", "When"],
             [[e(r["platform"]), e((r["error"] or "")[:160]), e(r["scheduled_at"])] for r in errors], "")
-            + '</section>') if errors else "",
+            + '</details>') if errors else "",
     )
 
 

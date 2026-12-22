@@ -1166,13 +1166,13 @@ def test_clip_cards_have_download_and_delete_buttons(server, tmp_path):
         conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, ?, 'review', datetime('now'))", (cid, p))
     conn.commit()
     page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
-    assert f'download="clip-{cid}.mp4">Download</a>' in page and "Reject" in page
+    assert f'download="clip-{cid}.mp4">Download</a>' in page and "No, delete it" in page
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
     soon = (datetime.now(ZoneInfo("America/New_York")) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
     _get(base + "/review/approve", "s3cret", data=f"id={cid}&choose=1&platforms=youtube&platforms=tiktok&at={soon}".encode())
-    page = _get(base + "/", "s3cret").read().decode()
-    assert page.count('action="/clip/delete"') == 1  # once, on its Your clips card: no second list repeats it
+    page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert page.count('action="/clip/delete"') == 1  # once, on the clip's own page
     assert f'download="clip-{cid}.mp4"' in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     _get(base + "/clip/delete", "s3cret", data=f"id={cid}".encode())
     assert {r[0] for r in conn.execute("SELECT status FROM posts")} == {"rejected"} and not f.exists()
@@ -1191,8 +1191,8 @@ def test_every_clip_list_has_a_delete(server, tmp_path):
     conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, 'tiktok', 'review', datetime('now'))", (cid,))
     conn.commit()
     page = _get(base + "/", "s3cret").read().decode()
-    assert page.count('action="/clip/delete"') == 1  # its Your clips card
-    assert "Reject" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert "/clip/delete" not in page and f'href="/clip/{cid}"' in page  # the list only opens clips: no delete to hit by mistake
+    assert "No, delete it" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     posted_id, posted_file = _posted_clip(conn, tmp_path)  # a posted clip kept for reposting
     page = _get(f"{base}/clip/{posted_id}", "s3cret").read().decode()
     assert "Delete video" in page and "/clip/delete-video" in page
@@ -1231,19 +1231,19 @@ def test_your_clips_lists_every_clip_by_campaign_and_each_has_its_own_page(serve
     _clip_row(conn, tmp_path, "ring", "Clip removed", "rejected", "d" * 32)  # never listed
     page = _get(base + "/", "s3cret").read().decode()
     assert 'id="clips"' in page and "Your clips" in page and "Pod Show (2)" in page and "Ring Drone (1)" in page
-    assert all(f'href="/clip/{i}"' in page for i in (waiting, approved, posted)) and "Clip removed" not in page.split('id="clips"')[1].split("</section>")[0]
+    assert all(f'class="clip" href="/clip/{i}"' in page for i in (waiting, approved, posted)) and "Clip removed" not in page.split('id="clips"')[1].split("</section>")[0]
     assert "Needs your approval" in page and "Post it on TikTok" in page
     assert "Tap Open" not in page and 'id="lists"' not in page  # no help paragraph, no second set of lists
 
     detail = _get(f"{base}/clip/{waiting}", "s3cret").read().decode()
     assert f'src="/media/{"a" * 32}.mp4"' in detail and "caption line" in detail and "Back to Your clips" in detail
-    assert all(w in detail for w in ("Approve", "Reject", "Delete", "Download", "waiting for your approval"))
+    assert all(w in detail for w in ("Yes, post it", "No, delete it", "Redo with changes", "Download", "Waiting for your approval"))
     after = _get(f"{base}/review/approve", "s3cret", data=f"id={waiting}&choose=1&platforms=tiktok&back=/clip/{waiting}".encode()).read().decode()
     assert "Post it on TikTok" in after and "Back to Your clips" in after  # approving lands back on its page
     assert after.count("caption line") == 1 and after.count(">Download</a>") == 0  # caption and download shown once, in Post it
 
     done = _get(f"{base}/clip/{posted}", "s3cret").read().decode()
-    assert "open the post" in done and "Post again on TikTok" in done and "Delete video" in done and "Approve" not in done
+    assert "open the post" in done and "Post again on TikTok" in done and "Delete video" in done and "Yes, post it" not in done
 
     after = _get(f"{base}/review/reject", "s3cret", data=f"id={approved}&back=/%23clips".encode()).read().decode()
     assert "Your clips" in after  # rejecting returns to the library
@@ -1459,10 +1459,14 @@ def test_phone_layout_has_five_tabs_with_the_everyday_things_first(server, tmp_p
     page = _get(base + "/", "s3cret").read().decode()
     order = [page.index(f'id="tab-{t}"') for t in ("home", "add", "clips", "links", "more")]
     assert order == sorted(order)
-    assert page.index("Make clips now") < page.index('id="tab-add"') < page.index('id="own-video"') < page.index('id="tab-clips"')
+    assert page.index('id="next"') < page.index('id="tab-add"') < page.index('id="own-video"') < page.index('id="tab-clips"')
     for tab, inside in (("more", 'id="campaigns"'), ("more", 'id="settings"'), ("more", "Trending now"),
                         ("add", 'id="own-video"'), ("links", 'id="links"')):
         assert page.index(inside) > page.index(f'id="tab-{tab}"'), inside
+    home = page.split('id="tab-add"')[0]
+    assert ">Pause<" not in home and ">Pause<" in page  # stopping everything is under More, not next to the daily buttons
+    _get(base + "/pause", "s3cret", data=b"")
+    assert "Resume</button>" in _get(base + "/", "s3cret").read().decode().split('id="tab-add"')[0]  # but Home says so and offers Resume
     nav = page.split('<nav id="tabs">')[1]
     assert all(f'data-tab="{t}"' in nav for t in ("home", "add", "clips", "links", "more"))
     assert "openFor(location.hash)" in page  # a link to a section in another tab switches to it first
@@ -1561,7 +1565,8 @@ def test_posted_clips_can_be_taken_off_the_list_without_touching_the_post(server
     _campaign(tmp_path)
     cid, f = _posted_clip(conn, tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
-    assert f'href="/clip/{cid}"' in page and "Remove from list" in page and "Posted" in page
+    assert f'href="/clip/{cid}"' in page and "Posted" in page
+    assert "Remove from list" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     _get(base + "/clip/hide", "s3cret", data=f"id={cid}&back=/%23clips".encode())
     assert f'href="/clip/{cid}"' not in _get(base + "/", "s3cret").read().decode()
     assert conn.execute("SELECT status FROM posts WHERE clip_id = ?", (cid,)).fetchone()[0] == "posted" and f.exists()
@@ -1654,7 +1659,7 @@ def test_do_this_next_shows_one_thing_at_a_time_in_order_of_urgency(tmp_path):
     assert "navigator.share" in card and f'value="{ready_post}"' in card and "Don't add music" in card
     waiting_clip, _ = clip("waiting one", "review")
     card = dashboard._next_task(conn, settings)
-    assert "Do you want to post this clip?" in card and "Yes, post it" in card and "No, delete it" in card  # checking comes first
+    assert "Do you want to post this clip?" in card and "Post it</button>" in card and "Delete</button>" in card  # checking comes first
     _, sub = clip("posted one", "posted", url="https://tiktok.com/t/x",
                   posted_at=__import__("datetime").datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
     card = dashboard._next_task(conn, settings)
@@ -1675,7 +1680,7 @@ def test_do_this_next_buttons_work_end_to_end(server, tmp_path):
                        (cid,)).lastrowid
     conn.commit()
     page = _get(base + "/", "s3cret").read().decode()
-    assert page.index('id="next"') < page.index('id="own-video"') and "Yes, post it" in page
+    assert page.index('id="next"') < page.index('id="own-video"') and "Post it</button>" in page
     page = _get(base + "/review/approve", "s3cret", data=f"id={cid}&back=/".encode()).read().decode()
     assert "Post this clip on TikTok" in page  # approving moves straight on to posting it
     page = _get(base + "/manual/save", "s3cret", data=f"id={pid}&back=/&url=https%3A%2F%2Ftiktok.com%2Ft%2Fnew".encode()).read().decode()

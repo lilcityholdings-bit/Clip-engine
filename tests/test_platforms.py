@@ -407,7 +407,7 @@ def test_review_card_approve_and_reject(server, tmp_path):
     page = _get(base + "/", "s3cret").read().decode()
     assert page.count("Needs your approval") == 2 and "Approve all 2" in page  # the Clips list
     page = _get(f"{base}/clip/{first}", "s3cret").read().decode()
-    assert "Big reveal" in page and f'src="/media/{"c" * 32}.mp4"' in page and 'name="platforms" value="youtube" checked> YouTube' in page and 'value="tiktok" checked> TikTok' in page and "Approve" in page
+    assert "Big reveal" in page and f'src="/media/{"c" * 32}.mp4"' in page and 'name="platforms" value="youtube" checked> YouTube' in page and 'value="tiktok" checked> TikTok' in page and "Yes, post it" in page
 
     _get(base + "/review/approve", "s3cret", data=f"id={first}".encode())
     _get(base + "/review/reject", "s3cret", data=f"id={second}".encode())

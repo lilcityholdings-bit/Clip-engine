@@ -243,8 +243,7 @@ python -m pytest                         # tests
 
 ## Layout: five tabs at the bottom of the phone screen
 
-The dashboard shows one section at a time, with a bar at the bottom: **Home** (the Do this next card, what needs you, Pause and Make
-clips now), **Add** (Add a video: file or link, campaign, length, instructions), **Clips** (your clips), **Links** (links to submit) and **More** (campaigns, earnings, trends, what's working, problems, settings).
+The dashboard shows one section at a time, with a bar at the bottom: **Home** (the Do this next card and what clip-making is doing), **Add** (Add a video: file or link, campaign, length, instructions), **Clips** (your clips), **Links** (links to submit) and **More** (campaigns, earnings, trends, what's working, problems, settings).
 Red numbers on Clips and Links count what needs you. A link to a section in another tab switches to it first (`/#settings`,
 `/?edit=ID#campaign-form`). Removed as duplicates: the "Go to" shortcut row (the tabs replace it) and the Recent clips table. Without JavaScript every section shows in one long page.
 
@@ -269,3 +268,15 @@ Red numbers on Clips and Links count what needs you. A link to a section in anot
   is gone). *What's working* and *Recent problems* only appear when they have something to show. Settings drops the
   *Posting* line unless a platform posts automatically, and the YouTube connection (only used to read views now) is folded
   under **YouTube view counts (optional)**. *Getting started* no longer asks you to connect YouTube.
+
+## One-screen decisions (easier to use on a phone)
+
+- **Home:** the clip and its **Delete** / **Post it** buttons fit on one phone screen (Delete asks first). **Pause** and
+  **Look for new clips now** moved to the bottom of More so they aren't hit by mistake; while paused, Home says so and shows
+  **Resume**.
+- **Clips:** each row is a picture, the name and what it needs; tapping anywhere on it opens the clip. Clips that need you
+  come before posted ones. Pictures load only when on screen. Delete and *Remove from list* are on the clip's own page.
+- **Posting is the same two steps everywhere** (Home and the clip page): *1. Share*, *2. Paste my link* (one tap reads the
+  copied link). *Type the link instead* is the fallback when the phone blocks the clipboard.
+- **More:** folded boxes (Campaigns, Earnings with the total in its title, Trending, Settings) instead of one long page.
+- All buttons are at least 44px tall.
