@@ -1781,7 +1781,7 @@ def test_your_instructions_reach_claude_when_it_chooses_the_clips(tmp_path, monk
     manual.add(conn, {**item, "count": 1, "notes": manual.clean_notes("start at the funny part\n\nkeep it short")})
     pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None, {"youtube": FakePub("youtube"), "tiktok": FakePub("tiktok")}, 2)
     assert "start at the funny part keep it short" in _sent_prompt(claude)
-    assert manual.clean_notes("x" * 900) == "x" * 600
+    assert manual.clean_notes("x" * 9000) == "x" * manual.NOTES_MAX
 
 
 def test_a_rejected_clip_can_be_redone_with_new_instructions_while_its_video_is_kept(tmp_path, monkeypatch):
@@ -1801,8 +1801,8 @@ def test_a_rejected_clip_can_be_redone_with_new_instructions_while_its_video_is_
     [queued] = manual.queue(conn)
     assert queued["ref"] == str(video) and queued["count"] == 1 and queued["review"] and queued["redo"]
     assert "make it shorter and start on the joke" in queued["notes"] and "was rejected" in queued["notes"]
-    # the kept copy is now in the queue; asking again for the same clip finds nothing saved
-    assert pipeline.redo(conn, cid, "again").startswith("The original video is no longer saved")
+    # a double tap doesn't make the new version twice
+    assert "on its way" in pipeline.redo(conn, cid, "again") and len(manual.queue(conn)) == 1
 
 
 def test_kept_uploads_are_deleted_after_three_days(tmp_path):

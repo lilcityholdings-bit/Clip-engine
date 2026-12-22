@@ -37,6 +37,25 @@ class ClaudeRefused(RuntimeError):
     pass
 
 
+def trouble(exc: BaseException) -> tuple[str, str] | None:
+    """(kind, words for the owner) when Claude itself couldn't be used, so the video isn't to blame. kind is "account"
+    (nothing works until the owner acts) or "busy" (it passes by itself). None for any other problem."""
+    import anthropic  # heavy; the always-on part never needs it
+
+    text = str(exc).lower()
+    if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+        return "account", ("Your Claude key isn't working. Check ANTHROPIC_API_KEY in Railway, then tap Try again. Your video "
+                           "is saved.")
+    if isinstance(exc, anthropic.APIStatusError) and (
+            exc.status_code == 402 or any(x in text for x in ("credit balance", "billing", "usage limit", "spend limit"))):
+        return "account", ("Your Claude credit has run out. Add credit in the Claude Console under Billing, then tap Try again. "
+                           "Your video is saved.")
+    if isinstance(exc, anthropic.APIConnectionError) or (
+            isinstance(exc, anthropic.APIStatusError) and (exc.status_code in (408, 409, 429) or exc.status_code >= 500)):
+        return "busy", "Claude is busy right now. I'll try again by myself in about an hour. Your video is saved."
+    return None
+
+
 def _json_call(client: anthropic.Anthropic, prompt: str | list, schema: dict, effort: str) -> dict:
     """prompt: plain text, or a list of content blocks (text and images)."""
     response = client.beta.messages.create(

@@ -597,6 +597,9 @@ def redo(conn: sqlite3.Connection, clip_id: int, notes: str, seconds: str = "") 
     row = conn.execute("SELECT source_identifier, title, start_sec, end_sec FROM clips WHERE id = ?", (clip_id,)).fetchone()
     if row is None:
         return "That clip is gone."
+    if conn.execute("SELECT 1 FROM posts WHERE clip_id = ?", (clip_id,)).fetchone() and not conn.execute(
+            "SELECT 1 FROM posts WHERE clip_id = ? AND status != 'rejected'", (clip_id,)).fetchone():
+        return "That clip was already deleted or sent back. If you asked for a new version, it is on its way."
     item = manual.take_for_redo(conn, row["source_identifier"])
     if item is None:
         return "The original video is no longer saved (it is kept for 3 days). Upload it again with your instructions."
@@ -632,7 +635,7 @@ def _measure(what: str, run, *args) -> list[float]:
 
 
 def _rejected_spans(item: dict | None) -> list[tuple[float, float]]:
-    return [tuple(s) for s in (item or {}).get("avoid", [])]
+    return [tuple(s) for key in ("avoid", "have") for s in (item or {}).get(key, [])]
 
 
 def _visual_clips(claude, video: Path, src: sources.Source, item: dict | None, segments: list[dict], loud: list[float],
@@ -653,7 +656,9 @@ def _visual_clips(claude, video: Path, src: sources.Source, item: dict | None, s
             min_sec=lo, max_sec=hi, count=count, want=want, rules=rules, track_record=record, lines=lines, avoid=avoid)
         if clips:
             return clips, True
-    except Exception:
+    except Exception as exc:
+        if (ai.trouble(exc) or ("",))[0] == "account":
+            raise  # no credit: wait for the owner instead of making guesses
         log.exception("Claude could not look at %s; using its liveliest parts", src.identifier)
     spans = moments.best_windows(cuts, active, src.duration, lo, hi, count, avoid)
     return [{"start": a, "end": b, "title": "", "description": "", "tags": [], "hook_text": "", "hashtags": [],
@@ -708,6 +713,11 @@ def set_status(conn: sqlite3.Connection, state: str, text: str) -> None:
     db.put(conn, "produce_status", json.dumps({"state": state, "text": text, "at": datetime.utcnow().isoformat()}))
 
 
+def _step(conn: sqlite3.Connection, number: int, text: str) -> None:
+    """Where a run has got to, so a long wait doesn't look stuck."""
+    set_status(conn, "running", f"Step {number} of 4: {text}.")
+
+
 def status(conn: sqlite3.Connection) -> dict:
     """The latest status. A "running" that is too old means the process was cut off (e.g. by a deploy)."""
     saved = json.loads(db.get(conn, "produce_status") or "{}")
@@ -718,7 +728,7 @@ def status(conn: sqlite3.Connection) -> dict:
 
 
 def chain_next(conn: sqlite3.Connection, made: int) -> bool:
-    """After a run that made clips, go straight on to the next video you queued instead of waiting hours."""
+    """After a run that made clips (or used up a video that had none), go straight on to the next video you queued instead of waiting hours."""
     if made and manual.queue(conn):
         db.put(conn, "run_now", "1")
         return True
@@ -805,7 +815,9 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
     first_slot = next_slot(int(arms["post_hour"]))  # the clips of one run go out through the day, 3 hours apart
     queued = 0
     finished = False
+    outage = False
     try:
+        _step(conn, 1, "opening your video")
         if src.identifier.startswith("upload:"):
             video = Path(src.video_url)  # a file you uploaded: already on the disk
         else:
@@ -832,7 +844,9 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         if job.item and not job.whole:
             try:
                 look = example.look_for(conn, claude, job.item, settings.data_dir, settings.whisper_model, work)
-            except Exception:
+            except Exception as exc:
+                if (ai.trouble(exc) or ("",))[0] == "account":
+                    raise
                 log.exception("could not study the example")
                 job.item.pop("example", None)
                 _note(conn, "I could not copy the style of your example, so these are in the usual style.")
@@ -841,6 +855,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 if not length:
                     lo, hi = example.length(look)
                 _note(conn, f"Style copied from your example: {look['summary']}")
+        _step(conn, 2, "listening to it and watching it. This is the longest part")
         # Go straight to the most replayed parts when YouTube has that data.
         windows = moments.windows(src.heatmap, src.duration)
         segments, words, loud = [], [], []
@@ -854,6 +869,15 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             segments, words = media.transcribe(video, settings.whisper_model, windows or None)
         heard = sum(b - a for a, b in windows) or min(src.duration, media.MAX_TRANSCRIBE_SEC)
         talking = moments.talks_enough(words, heard)
+        _step(conn, 3, "choosing the best moments")
+        # Clips of this same video that you already have (you are redoing one of them, or asked again): never repeat them.
+        have = [(r["start_sec"], r["end_sec"]) for r in conn.execute(
+            "SELECT start_sec, end_sec FROM clips c WHERE source_identifier = ? AND " + db.NOT_REJECTED,
+            (src.identifier,))] if job.item and not job.whole else []
+        if have:
+            notes = (f"{notes} (Other clips from this video already use these seconds, so choose footage outside them: "
+                     + ", ".join(f"{a:.0f}-{b:.0f}" for a, b in have) + ")").strip()
+            job.item["have"] = have
         rules = "\n\n".join(filter(None, (_with_notes(caption_rules(campaign), notes), example.rules(look))))
         extra = min(remaining + 3, 2 * remaining)  # a few spares, so the second look has something to choose from
         want = min(asked or MIN_CLIPS_PER_UPLOAD, remaining) if job.item else 0
@@ -911,7 +935,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             _note(conn, f'No speech was found in "{src.title}", so there was nothing to pick clips from.')
             finished = True
             return 0
-        taken: list[tuple[float, float]] = []  # the footage of the clips made so far: each must be different
+        _step(conn, 4, "making the clips")
+        taken: list[tuple[float, float]] = list(have)  # the footage of the clips made so far: each must be different
         for clip in clips:
             if queued >= remaining:
                 break  # the rest were spares
@@ -932,7 +957,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 clip = {**clip, "title": fixed, "description": fixed, "tags": [], "hashtags": [], "hook_text": ""}
             elif not job.whole:  # videos made together are different on purpose
                 twin = policy.near_duplicate(clip["title"], recent)
-                if twin:
+                if twin and not (job.item or {}).get("redo"):  # a clip you asked to have redone may sound like its sister
                     log.info("skipping clip that looks like a repeat of %r: %s", twin, clip["title"])
                     continue
                 recent.append(clip["title"])
@@ -993,20 +1018,33 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             queued += 1
             log.info("queued clip %s for %s at %s: %s", cur.lastrowid, platforms, slot, clip["title"])
         finished = True
+        if 0 < queued < asked:
+            why = (f"only {remaining} more could be made today (the daily limit is {daily_clip_limit(conn, settings)})"
+                   if remaining < asked else f"only {queued} part{'s were' if queued > 1 else ' was'} good enough")
+            _note(conn, f"You asked for {asked}, but {why}. {db.get(conn, 'produce_note', '')}".strip())
         if not queued:
             _note(conn, f'No moment in "{src.title}" was strong enough to post. Try a different video.')
+    except Exception as exc:
+        outage = ai.trouble(exc) is not None
+        raise
     finally:
         conn.execute("UPDATE sources SET processed_at = datetime('now') WHERE identifier = ?", (src.identifier,))
         conn.commit()
         shutil.rmtree(work, ignore_errors=True)
         if job.whole:
             Path(src.video_url).unlink(missing_ok=True)  # the combined copy; your own files are kept for a retry
-        if job.item and job.item.get("kind") in ("file", "project"):
+        if job.item and outage and not queued:  # not the video's fault: it keeps its place and all its tries
+            if job.item.get("kind") == "url":
+                conn.execute("DELETE FROM sources WHERE identifier = ?", (src.identifier,))
+                conn.commit()
+            manual.add(conn, job.item, front=True)
+        elif job.item and job.item.get("kind") in ("file", "project"):
             attempts = job.item.get("attempts", 0) + 1
             if queued and job.item.get("review"):
                 manual.keep_for_redo(conn, src.identifier, {**job.item, "redo": False, "attempts": 0})  # a few days
             elif finished or queued or attempts >= MAX_UPLOAD_ATTEMPTS:
-                manual.discard(job.item)  # used (or given up on): free the disk
+                if not manual.needed_again(conn, job.item):
+                    manual.discard(job.item)  # used (or given up on): free the disk
             else:  # it failed part-way: keep your upload and try it again on the next run
                 manual.add(conn, {**job.item, "attempts": attempts}, front=True)
         manual.release(conn)

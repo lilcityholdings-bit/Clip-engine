@@ -339,3 +339,13 @@ The live server runs **Python 3.11** (see `Dockerfile`). Run the tests with 3.11
 
 A post whose views can't be read is left out of what the engine learns (it used to count as 0 views) and is tried again for up to
 14 days. The last count that was read stays on screen.
+
+## When something goes wrong
+
+- **Claude can't be used** (`ai.trouble`): no credit or a bad key stops automatic runs until **Try again** is tapped (or a new
+  video is added); when Claude is busy it retries in about an hour. Neither counts as a failed try, so the video is never deleted.
+- **A video that fails by itself** is tried 3 times, then removed, and the page says so.
+- Progress is shown as Step 1 to 4 on Home. If fewer clips are made than asked for, the page says why.
+- Clips from one video never repeat each other's footage, also after a Redo, and each of them can be redone.
+- The screen stays on during an upload and leaving the page asks first. A full disk is reported before the file is saved.
+- **Who is it for?** has no default when there is more than one choice, because the wrong campaign means the wrong #ad label.

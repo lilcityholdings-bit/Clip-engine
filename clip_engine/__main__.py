@@ -122,11 +122,12 @@ def tick(conn, settings: Settings, pubs) -> None:
         db.put(conn, "run_now", "1")
     if can_produce() and not producing():
         asked = db.get(conn, "run_now") == "1"
-        if asked or due(conn, "last_produce", PRODUCE_EVERY_HOURS):
+        # No credit or a bad key: starting again by itself would only waste server time until you fix it.
+        if asked or db.get(conn, "ai_blocked") != "1" and due(conn, "last_produce", PRODUCE_EVERY_HOURS):
             db.put(conn, "run_now", "0")
             reason = pipeline.nothing_to_do(conn, settings)
             if not reason:
-                pipeline.set_status(conn, "running", "Making clips now. This usually takes 5 to 20 minutes.")
+                pipeline.set_status(conn, "running", "Step 1 of 4: opening your video.")
                 start_producer()
             elif asked:
                 pipeline.set_status(conn, "idle", reason)
@@ -161,15 +162,24 @@ def main(argv: list[str]) -> int:
     base = settings
     settings, yt, pubs = build_publishers(conn, base)
     if command == "produce":
+        waiting = len(manual.queue(conn))
         try:
             import anthropic  # loaded only here, in the short-lived clip-making process
             made = pipeline.produce(conn, settings, anthropic.Anthropic(), yt, pubs, CLIPS_PER_CYCLE)
         except Exception as exc:
             log.exception("produce failed; will retry next cycle")
-            pipeline.set_status(conn, "failed", f"Making clips failed and will be tried again: {exc}"[:300])
+            from . import ai
+            kind, text = ai.trouble(exc) or ("", (
+                "Something went wrong. Your video is saved and I'll try again by myself within 3 hours." if manual.queue(conn)
+                else "That video didn't work after a few tries. Try another one."))
+            db.put(conn, "ai_blocked", "1" if kind == "account" else "0")
+            if kind == "busy":
+                db.put(conn, "last_produce", str(time.time() - (PRODUCE_EVERY_HOURS - 1) * 3600))
+            pipeline.set_status(conn, "failed", text)
             pipeline.notify(settings.digest_webhook_url, f"clip-engine: produce failed and will retry: {exc!r}")
             return 1
-        pipeline.chain_next(conn, made)
+        db.put(conn, "ai_blocked", "0")
+        pipeline.chain_next(conn, made or len(manual.queue(conn)) < waiting)
         if made:
             pipeline.set_status(conn, "done", f"Made {made} new clip{'s' if made > 1 else ''}. Scroll up to review "
                                               f"{'them' if made > 1 else 'it'}. {db.get(conn, 'produce_note')}".strip())

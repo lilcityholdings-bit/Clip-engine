@@ -327,7 +327,7 @@ function understand(form) {
     const pick = s => s.options[s.selectedIndex] ? s.options[s.selectedIndex].text : '';
     box.innerHTML = '<b class="good">&#10003; Got it.</b> ';
     box.append(form.count.value + (form.count.value === '1' ? ' clip' : ' clips')
-      + (form.seconds.value ? ', ' + pick(form.seconds) : '') + ', for ' + pick(form.campaign) + '.');
+      + (form.seconds.value ? ', ' + pick(form.seconds) : '') + (form.campaign.value ? ', for ' + pick(form.campaign) + '.' : '. Now choose who it is for.'));
   }).catch(function () { understood = ''; });  // the words still go along as instructions
 }
 function showFiles(form) {
@@ -352,14 +352,14 @@ function pasteVideo(form) {
   }).catch(function () { form.url.focus(); });
 }
 // An example clip: sent on its own as soon as it is picked, so a link that doesn't open is known straight away.
-let exampling = Promise.resolve(true);
+let exampling = Promise.resolve(true), exampleTurn = 0;
 function setExample(form, request) {
-  const note = form.querySelector('.examplenote');
+  const note = form.querySelector('.examplenote'), turn = ++exampleTurn;
   form.example.value = ''; note.className = 'examplenote muted'; note.textContent = 'Opening your example...'; window.uploading = true;
-  exampling = request.then(r => r.json().then(got => { if (!r.ok) { throw new Error(got.message); } form.example.value = got.example;
+  exampling = request.then(r => r.json().then(got => { if (!r.ok) { throw new Error(got.message); } if (turn !== exampleTurn) { return exampling; } form.example.value = got.example;
       note.className = 'examplenote good'; note.textContent = '\\u2713 Example ready. Your clips will have a style like it.'; return true; }))
-    .catch(err => { note.className = 'examplenote bad'; note.textContent = err instanceof TypeError || err instanceof SyntaxError ? 'The example did not arrive. Try again.' : err.message; return false; })
-    .then(ok => { window.uploading = false; return ok; });
+    .catch(err => { if (turn !== exampleTurn) { return exampling; } note.className = 'examplenote bad'; note.textContent = err instanceof TypeError || err instanceof SyntaxError ? 'The example did not arrive. Try again.' : err.message; return false; })
+    .then(ok => { if (turn === exampleTurn) { window.uploading = false; } return ok; });
 }
 function exampleFile(input) {
   const file = input.files[0];
@@ -390,7 +390,13 @@ function sendVideo(form, btn) {
   });
   return false;
 }
+// Keep the screen on while a video is sent (a locked phone stops the upload), and ask before leaving.
+let awake = null;
+function keepAwake() { if (navigator.wakeLock) { navigator.wakeLock.request('screen').then(l => { awake = l; }).catch(() => {}); } }
+document.addEventListener('visibilitychange', () => { if (window.uploading && document.visibilityState === 'visible') keepAwake(); });
+window.addEventListener('beforeunload', e => { if (window.uploading) { e.preventDefault(); e.returnValue = ''; } });
 function submitVideo(form, btn) {
+  if (!form.campaign.value) { form.campaign.focus(); alert('Who is it for? Tap that box and choose.'); return false; }
   const files = Array.from(form.file.files);
   const link = form.url ? form.url.value.trim() : '';
   if (!files.length && link) { return sendLink(form, btn, link); }
@@ -401,7 +407,7 @@ function submitVideo(form, btn) {
   const batch = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const status = form.querySelector('.status');
   let i = 0;
-  const fail = text => { status.textContent = text; btn.disabled = false; window.uploading = false; };
+  const fail = text => { if (awake) { awake.release(); awake = null; } status.textContent = text; btn.disabled = false; window.uploading = false; };
   const next = () => {
     const file = files[i];
     const q = new URLSearchParams({campaign: form.campaign.value, creator: form.creator.value,
@@ -410,11 +416,12 @@ function submitVideo(form, btn) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/manual-video/upload?' + q.toString());
     xhr.upload.onprogress = e => {
-      if (e.lengthComputable) status.textContent = 'Uploading file ' + (i + 1) + ' of ' + files.length + ': ' + Math.round(100 * e.loaded / e.total) + '%';
+      if (e.lengthComputable) status.textContent = 'Uploading file ' + (i + 1) + ' of ' + files.length + ': ' + Math.round(100 * e.loaded / e.total) + '%. Stay on this page.';
     };
     xhr.onload = () => {
       let reply = {};
       try { reply = JSON.parse(xhr.responseText); } catch (err) {}
+      if (xhr.status !== 200 || i + 1 === files.length) { window.uploading = false; }
       if (xhr.status !== 200) { location.href = '/?error=' + encodeURIComponent(reply.message || 'Upload failed (' + xhr.status + ').'); return; }
       i += 1;
       if (i < files.length) { next(); } else { location.href = '/?notice=' + encodeURIComponent(reply.message || 'Uploaded.'); }
@@ -422,7 +429,7 @@ function submitVideo(form, btn) {
     xhr.onerror = () => fail('Upload failed. Check your connection and try again.');
     xhr.send(file);
   };
-  btn.disabled = true; window.uploading = true; status.textContent = 'Uploading file 1 of ' + files.length;
+  btn.disabled = true; window.uploading = true; keepAwake(); status.textContent = 'Uploading. Stay on this page until it is done.';
   next();
   return false;
 }
@@ -561,7 +568,7 @@ def _redo_form(clip_id: int, back: str = "/") -> str:
             f'<form method="post" action="/clip/redo"><input type="hidden" name="id" value="{clip_id}">'
             f'<input type="hidden" name="back" value="{back}">'
             f'<label>What should be different? <small>(this clip is deleted and a new one is made)</small></label>'
-            f'<textarea name="notes" rows="3" maxlength="600" placeholder="Example: start at the funny part, '
+            f'<textarea name="notes" rows="3" maxlength="1500" placeholder="Example: start at the funny part, '
             f'no talking at the start"></textarea>{TALK}<label>Length</label>{_length_select("Keep the same length")}'
             f'<button class="primary" style="margin-top:6px">Make a new version</button></form></details>')
 
@@ -733,11 +740,13 @@ def _status(conn) -> str:
     """One line under the buttons saying what clip-making is doing or why it made nothing."""
     s = pipeline.status(conn)
     if db.get(conn, "run_now") == "1" and db.get(conn, "paused") != "1":
-        s = {"state": "running", "text": "Starting to make clips. This usually takes 5 to 20 minutes."}
+        s = {"state": "running", "text": "Starting now."}
     if not s:
         return ""
     css = {"running": "", "done": "good", "failed": "bad"}.get(s["state"], "muted")
     return (f'<div id="status" class="{css}" style="margin-top:10px">{html.escape(s["text"])}</div>'
+            + ('<form method="post" action="/run" style="margin-top:8px"><button class="primary">Try again</button></form>'
+               if s["state"] == "failed" else "")
             + (REFRESH_JS if s["state"] == "running" else ""))
 
 
@@ -755,6 +764,8 @@ def _own_video(conn, settings: Settings) -> str:
     live = campaigns.live(campaigns.load(settings.data_dir)) + [campaigns.OWN]  # always: your own clips need no campaign
     e = html.escape
     options = "".join(f'<option value="{e(c.id)}">{e(c.name)}</option>' for c in live)
+    if len(live) > 1:  # never guess: a wrong campaign means the wrong #ad label and the wrong place to submit
+        options = '<option value="">Tap to choose</option>' + options
     waiting = manual.queue(conn)
     queue_html = ""
     if waiting:
@@ -800,7 +811,7 @@ def _own_video(conn, settings: Settings) -> str:
         '<input type="url" name="url" placeholder="Paste the video link here" inputmode="url" oninput="showLink(this.form)" '
         'style="margin-top:8px;display:none"><div class="linknote bad"></div>' + several + campaign +
         '<label>What do you want? <small>(say it or type it; you can leave it empty)</small></label>'
-        '<textarea name="notes" rows="3" maxlength="600" onchange="understand(this.form)" '
+        '<textarea name="notes" rows="3" maxlength="1500" onchange="understand(this.form)" '
         'placeholder="Make 3 clips, 20 seconds each. Use the funny parts."></textarea>' + TALK +
         '<div class="heard" role="status" style="margin-top:8px"></div>'
         + like + '<div class="muted status" style="margin:6px 0"></div>'

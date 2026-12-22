@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -56,6 +57,8 @@ def save_upload(stream, length: int, filename: str, data_dir: Path) -> Path:
         raise UploadError(f"That file is over {MAX_UPLOAD_MB} MB. Use a link instead, or trim it first.")
     folder = upload_dir(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(folder).free < length * 1.5:  # room for the file and for working on it
+        raise UploadError("There isn't enough space for this video. Delete some old clips you don't need, then try again.")
     path = folder / f"{secrets.token_hex(8)}{ext}"
     remaining = length
     try:
@@ -131,6 +134,11 @@ def recover_inflight(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def needed_again(conn: sqlite3.Connection, item: dict) -> bool:
+    """True when another waiting item uses the same uploaded file."""
+    return any(i.get("ref") == item.get("ref") for i in queue(conn) if i.get("kind") == "file")
+
+
 def discard(item: dict) -> None:
     """Delete the uploaded file(s) of a queue item that won't be used."""
     if item.get("kind") == "file":
@@ -192,10 +200,13 @@ def clean_captions(value: str) -> list[str]:
     return [line[:150] for line in lines if line][:MAX_VIDEOS]
 
 
+NOTES_MAX = 1500  # talking fills a box faster than typing
+
+
 def clean_notes(value: str) -> str:
     """The owner's own instructions for how a video should be cut (kept short; control characters removed)."""
     text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", value or "")).strip()
-    return text[:600]
+    return text[:NOTES_MAX]
 
 
 LENGTH_CHOICES = {"10-20": "10 to 20 seconds", "15-25": "15 to 25 seconds", "25-35": "25 to 35 seconds",
@@ -307,8 +318,10 @@ def take_for_redo(conn: sqlite3.Connection, identifier: str) -> dict | None:
     """The kept upload for a source, removed from the store (it goes back in the queue), or None if it is gone."""
     kept = _redo(conn)
     entry = kept.pop(identifier, None)
-    if entry is None:
-        return None
+    if entry is None:  # another clip of the same video is being redone: share its file
+        inflight = db.get(conn, INFLIGHT_KEY, "")
+        waiting = queue(conn) + ([json.loads(inflight)] if inflight else [])
+        return next((i for i in waiting if i.get("kind") == "file" and f"upload:{Path(i['ref']).stem}" == identifier), None)
     db.put(conn, REDO_KEY, json.dumps(kept))
     item = entry["item"]
     if item.get("kind") == "file" and not Path(item["ref"]).exists():
