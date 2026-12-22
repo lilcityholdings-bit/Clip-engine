@@ -6,6 +6,7 @@ the moments viewers rewatch, which is exactly what clips should be made of. We
 transcribe a few minutes around the top peaks instead of just the start of the
 video, and tell Claude which lines sit on a peak.
 """
+import re
 
 WINDOW_PAD_SEC = 150       # transcribe 2.5 minutes either side of each peak
 MAX_PEAKS = 4
@@ -24,12 +25,17 @@ def peaks(heatmap: list[dict], count: int = MAX_PEAKS, min_gap: float = 2 * WIND
     return chosen
 
 
-def windows(heatmap: list[dict], duration: float) -> list[tuple[float, float]]:
+def windows(heatmap: list[dict], duration: float, count: int = MAX_PEAKS) -> list[tuple[float, float]]:
     """Sorted, non-overlapping (start, end) windows around the top peaks. [] without a heatmap."""
     spans = sorted((max(0.0, c - WINDOW_PAD_SEC), min(duration or c + WINDOW_PAD_SEC, c + WINDOW_PAD_SEC))
-                   for c in peaks(heatmap or []))
+                   for c in peaks(heatmap or [], count))
+    return merge(spans)
+
+
+def merge(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Sorted spans with the overlapping ones joined."""
     merged: list[tuple[float, float]] = []
-    for start, end in spans:
+    for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
@@ -98,3 +104,162 @@ def visual_windows(cuts: list[float], duration: float, max_sec: float, count: in
         return pieces
     step = len(pieces) / count
     return [pieces[int(i * step)] for i in range(count)]
+
+
+# --- what the picture and the sound say, for the parts a transcript can't show -------------------------------
+
+BIN_SEC = 0.5               # loudness and motion are measured twice a second
+MIN_WORDS_PER_MIN = 40      # talking runs at 120+; below this the picture carries the video, not the words
+LONG_VIDEO_WINDOWS = 10     # a video too long to transcribe whole: listen around its loudest moments
+LOUD_GAP_SEC = 1.5          # a wordless stretch at least this long can be a laugh, a cheer or a crash
+MAX_PAUSE_SEC = 0.9         # a quiet pause longer than this is cut out of a talking clip
+KEEP_PAUSE_SEC = 0.15       # but this much of it stays on each side, so words don't collide
+
+
+def talks_enough(words: list[dict], seconds: float) -> bool:
+    """True when a video is carried by its words. A game or product video with a few remarks is not."""
+    return has_speech(words) and (seconds <= 0 or len(words) / (seconds / 60) >= MIN_WORDS_PER_MIN)
+
+
+def asked_times(notes: str) -> list[float]:
+    """Times (seconds) the owner mentioned: "start at 1:20", "around 12 minutes", "45 seconds in"."""
+    text = (notes or "").lower()
+    found = []
+    for h_or_m, m_or_s, s in re.findall(r"(?<![\d:])(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])", text):
+        found.append(int(h_or_m) * 3600 + int(m_or_s) * 60 + int(s) if s else int(h_or_m) * 60 + int(m_or_s))
+    for m in re.finditer(r"\b(at|from|around|after|about|past)?\s*(?:the\s+)?(\d+)[\s-]*(min\w*|sec\w*)(?:\s*(?:and\s*)?(\d+)\s*sec\w*)?"
+                         r"\s*(in\b|mark\b)?", text):
+        if not (m[5] or m[1] in ("at", "from", "around", "after", "past")):
+            continue  # "20 seconds long" is a length, not a place
+        found.append(int(m[2]) * (60 if m[3].startswith("min") else 1) + int(m[4] or 0))
+    return [float(t) for t in dict.fromkeys(found)]
+
+
+def loud_windows(loud: list[float], duration: float) -> list[tuple[float, float]]:
+    """Where to listen in a video too long to transcribe whole: around its loudest half-minutes, and the opening."""
+    per = int(30 / BIN_SEC)
+    heat = [{"start_time": i * BIN_SEC, "end_time": (i + per) * BIN_SEC, "value": sum(loud[i:i + per]) / per}
+            for i in range(0, len(loud), per)]
+    if not heat:
+        return []
+    return merge([(0.0, min(duration, 2.0 * WINDOW_PAD_SEC)), *windows(heat, duration, LONG_VIDEO_WINDOWS)])
+
+
+def add_sounds(segments: list[dict], loud: list[float]) -> list[dict]:
+    """The transcript with a line for each loud stretch where nobody speaks (laughing, cheering, a crash): Claude
+    reads only words, so it would never know they are there."""
+    said = [_mean(loud, s["start"], s["end"]) for s in segments]
+    said = sorted(v for v in said if v)
+    if not said:
+        return segments
+    typical = said[len(said) // 2]
+    out = []
+    for i, s in enumerate(segments):
+        prev = segments[i - 1] if i else None
+        if prev and prev.get("window", 0) == s.get("window", 0) and s["start"] - prev["end"] >= LOUD_GAP_SEC \
+                and _mean(loud, prev["end"], s["start"]) >= typical:
+            out.append({"start": prev["end"], "end": s["start"], "text": "(loud, nobody speaking: laughter, cheering, "
+                        "action or music)", "window": s.get("window", 0), "energy": 1.0})
+        out.append(s)
+    return out
+
+
+def _mean(values: list[float], start: float, end: float) -> float:
+    part = values[max(0, int(start / BIN_SEC)):max(int(start / BIN_SEC) + 1, int(end / BIN_SEC))]
+    return sum(part) / len(part) if part else 0.0
+
+
+def activity(motion: list[float], loud: list[float]) -> list[float]:
+    """How much is happening in each half second, 0 to 1, from how much the picture moves and how loud it is."""
+    def level(values: list[float]) -> list[float]:
+        top = sorted(values)[int(len(values) * 0.95)] if values else 0
+        return [min(1.0, v / top) for v in values] if top > 0 else []
+    moves, sounds = level(motion), level(loud)
+    if not moves or not sounds:
+        return moves or sounds
+    return [0.6 * m + 0.4 * (sounds[i] if i < len(sounds) else 0) for i, m in enumerate(moves)]
+
+
+def best_windows(cuts: list[float], active: list[float], duration: float, min_sec: float, max_sec: float, count: int,
+                 avoid: list[tuple[float, float]] | None = None) -> list[tuple[float, float]]:
+    """The liveliest stretches of a video, best first, each starting and ending on a shot change when there is one.
+
+    A window scores by how much happens in it, with extra weight on its first two seconds (that is what stops a
+    scroll). `avoid` is footage the owner already rejected.
+    """
+    if not active:
+        found = visual_windows(cuts, duration, max_sec, count + len(avoid or []))
+        fresh = [w for w in found if is_distinct(w, avoid or [])]
+        return (fresh or found)[:count]
+    if duration <= max_sec:
+        return [(0.0, duration)] if duration >= VISUAL_MIN_SEC else []
+    shots = sorted({0.0, *[c for c in cuts if 0 < c < duration], float(duration)})
+    starts = sorted({*shots, *[float(t) for t in range(0, int(duration), 2)]})
+    options = []
+    for start in starts:
+        ends = [b for b in shots if min_sec <= b - start <= max_sec] or [
+            e for e in (start + max_sec, start + min_sec) if e <= duration]
+        for end in ends:
+            on_cut = 0.05 * ((start in shots) + (end in shots))
+            options.append((0.6 * _mean(active, start, end) + 0.4 * _mean(active, start, start + 2) + on_cut, start, end))
+    options.sort(key=lambda o: (-o[0], o[1]))
+    taken: list[tuple[float, float]] = []
+    for blocked in ([*(avoid or [])], []):  # rejected footage only when nothing else is left
+        for _, start, end in options:
+            if len(taken) < count and is_distinct((start, end), taken + blocked):
+                taken.append((start, end))
+        if taken:
+            break
+    return taken
+
+
+def look_times(active: list[float], duration: float, count: int = 36) -> list[float]:
+    """When to take the pictures Claude looks at: spread over the whole video, with extra ones where it is liveliest."""
+    if duration <= 0:
+        return []
+    even = count if not active else count * 2 // 3
+    times = [duration * (i + 0.5) / even for i in range(even)]
+    for i in sorted(range(len(active)), key=lambda i: -active[i]):
+        if len(times) >= count:
+            break
+        t = (i + 0.5) * BIN_SEC
+        if t < duration and all(abs(t - other) >= 1.0 for other in times):
+            times.append(t)
+    return sorted(times)
+
+
+def snap_to_cuts(clip: dict, cuts: list[float], min_sec: float, max_sec: float, reach: float = 1.0) -> dict:
+    """Move a clip's start and end onto the nearest shot change within a second, if its length stays right."""
+    def near(t: float) -> float:
+        best = min(cuts, key=lambda c: abs(c - t), default=t)
+        return best if abs(best - t) <= reach else t
+    for start, end in ((near(clip["start"]), near(clip["end"])), (near(clip["start"]), clip["end"])):
+        if min_sec <= end - start <= max_sec:
+            return {**clip, "start": start, "end": end}
+    return clip
+
+
+def talking_spans(words: list[dict], start: float, end: float, loud: list[float] | None = None) -> list[tuple[float, float]]:
+    """The parts of a talking clip to keep once long quiet pauses are cut out ([(start, end)] when there are none).
+    A pause that isn't quiet (a laugh, a crash) stays: something is happening there."""
+    inside = [w for w in words if w["start"] >= start - 0.1 and w["end"] <= end + 0.3]
+    if not inside:
+        return [(start, end)]
+    voice = sum(_mean(loud or [], w["start"], w["end"]) for w in inside) / len(inside)
+    spans, at = [], start
+    for a, b in zip(inside, inside[1:]):
+        quiet = bool(voice) and _mean(loud, a["end"] + BIN_SEC / 2, b["start"]) < 0.4 * voice
+        if b["start"] - a["end"] > MAX_PAUSE_SEC and quiet:
+            spans.append((at, a["end"] + KEEP_PAUSE_SEC))
+            at = b["start"] - KEEP_PAUSE_SEC
+    return [*spans, (at, end)]
+
+
+def retime(words: list[dict], spans: list[tuple[float, float]]) -> list[dict]:
+    """The words of the kept parts, timed from the start of the shortened clip."""
+    out, at = [], 0.0
+    for a, b in spans:
+        out += [{**w, "start": w["start"] - a + at, "end": min(w["end"], b) - a + at}
+                for w in words if w["start"] >= a - 0.05 and w["start"] < b]
+        at += b - a
+    return out

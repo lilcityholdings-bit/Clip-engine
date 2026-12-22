@@ -332,6 +332,9 @@ def test_produce_campaign_mode_end_to_end(conn, tmp_path, monkeypatch):
     src.heatmap = heatmap
     seen_windows = []
 
+    from clip_engine import moments
+    monkeypatch.setattr(moments, "MIN_WORDS_PER_MIN", 0)  # a few fake words stand in for a talking video
+
     def fake_transcribe(v, m, windows=None):
         seen_windows.append(windows)
         return [{"start": 0, "end": 50, "text": "hi", "window": 0, "energy": 2.0}], words

@@ -146,6 +146,8 @@ def test_produce_clips_an_uploaded_file_then_deletes_it(tmp_path, monkeypatch):
     monkeypatch.setattr(campaigns, "latest_videos", lambda url: (_ for _ in ()).throw(AssertionError("looked up channel")))
     monkeypatch.setattr(campaigns, "download", lambda *a: (_ for _ in ()).throw(AssertionError("downloaded")))
     words = [{"start": 1.0 + i, "end": 1.5 + i, "word": f" w{i}"} for i in range(40)]
+    from clip_engine import moments
+    monkeypatch.setattr(moments, "MIN_WORDS_PER_MIN", 0)  # 40 fake words stand in for a talking video
     transcribed = []
 
     def fake_transcribe(v, m, windows=None):
@@ -190,6 +192,8 @@ def _produce_fixture(tmp_path, monkeypatch, campaign_kwargs, titles):
 
     from clip_engine import strategy
     monkeypatch.setattr(strategy, "length_range", lambda arms: (20, 58))  # fixtures use clips up to a minute long
+    from clip_engine import moments
+    monkeypatch.setattr(moments, "MIN_WORDS_PER_MIN", 0)  # its 120 words stand in for a talking video
     conn = db.connect(tmp_path / "caps.db")
     _campaign(tmp_path, platforms=["youtube", "tiktok"], **campaign_kwargs)
     video = tmp_path / "uploads" / "ep1.mp4"
@@ -296,7 +300,6 @@ def test_silent_footage_is_cut_by_picture_when_captions_are_approved(tmp_path, m
         rendered.append((start, end, captions)), out.parent.mkdir(parents=True, exist_ok=True), out.write_bytes(b"c"), out)[3])
     pubs = {"youtube": FakePub("youtube"), "tiktok": FakePub("tiktok")}
     assert pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None, pubs, 2) == 4  # all of today's 4
-    assert not claude.beta.messages.create.called  # no Claude call, so no cost
     assert len(rendered) == 4 and all(10 <= b - a <= 58 for a, b, _ in rendered)
     assert all("Dialogue" not in text for _, _, text in rendered)  # no burned-in words, no hook text
     rows = conn.execute("SELECT title, description FROM clips").fetchall()
@@ -308,6 +311,7 @@ def _silent(conn, tmp_path, monkeypatch, extra=None):
     monkeypatch.setattr(media, "has_audio", lambda v: False)
     monkeypatch.setattr(media, "scene_cuts", lambda v: [30.0, 60.0, 90.0, 120.0])
     monkeypatch.setattr(media, "frame_at", lambda v, out, at: b"jpeg")
+    monkeypatch.setattr(ai, "pick_visual", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))  # its fallback
     item = manual.pop(conn)
     manual.add(conn, {**item, "count": 2, **(extra or {})})
     return ai
@@ -896,6 +900,8 @@ def _trim_run(tmp_path, monkeypatch, campaign_kwargs, picks):
     conn, claude = _produce_fixture(tmp_path, monkeypatch, campaign_kwargs, ["unused"])
     from clip_engine import strategy
     monkeypatch.setattr(strategy, "length_range", lambda arms: (20, 58))  # fixtures use clips up to a minute long
+    from clip_engine import moments
+    monkeypatch.setattr(moments, "MIN_WORDS_PER_MIN", 0)  # its 120 words stand in for a talking video
     monkeypatch.setattr(media, "duration", lambda p: 100.0)
     rendered = []
     monkeypatch.setattr(media, "render", lambda video_path, out, start, end, fmt, captions, **k: (
@@ -963,7 +969,7 @@ def test_an_upload_makes_distinct_clips_that_post_three_hours_apart(tmp_path, mo
     assert pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None,
                             {"youtube": FakePub("youtube"), "tiktok": FakePub("tiktok")}, 2) == 3
     asked = claude.beta.messages.create.call_args.kwargs["messages"][0]["content"]
-    assert "at least 2 different moments (up to 4)" in asked  # an uploaded video is asked for 2 to 4 clips
+    assert "at least 2 different moments (up to 7)" in asked  # at least 2 wanted, with 3 spares for the second look
     rows = conn.execute("SELECT scheduled_at FROM posts WHERE platform = 'youtube' ORDER BY clip_id").fetchall()
     times = [datetime.fromisoformat(r["scheduled_at"]) for r in rows]
     gaps = [(b - a).total_seconds() / 3600 for a, b in zip(times, times[1:])]
@@ -1103,12 +1109,12 @@ def test_an_upload_makes_exactly_the_number_of_clips_asked_for(tmp_path, monkeyp
     manual.add(conn, {**item, "count": 3})
     produced = pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None, {"youtube": FakePub("youtube")}, 2)
     asked = claude.beta.messages.create.call_args.kwargs["messages"][0]["content"]
-    assert "at least 3 different moments (up to 3)" in asked and produced == 3
+    assert "at least 3 different moments (up to 6)" in asked and produced == 3
     conn2, claude2 = _produce_fixture(tmp_path / "one", monkeypatch, {}, titles) if (tmp_path / "one").mkdir() is None else (None, None)
     item = manual.pop(conn2)
     manual.add(conn2, {**item, "count": 1})
     assert pipeline.produce(conn2, Settings(data_dir=tmp_path / "one"), claude2, None, {"youtube": FakePub("youtube")}, 2) == 1
-    assert "Pick up to 1 moments" in claude2.beta.messages.create.call_args.kwargs["messages"][0]["content"]
+    assert "Pick up to 2 moments" in claude2.beta.messages.create.call_args.kwargs["messages"][0]["content"]
 
 
 def test_an_upload_can_ask_for_review_even_when_the_global_setting_is_off(tmp_path, monkeypatch):
@@ -1624,12 +1630,11 @@ def test_the_main_page_is_short_upload_then_clips_then_links(server, tmp_path):
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
     form = page.split('id="own-video"')[1].split("</section>")[0]
-    visible = form.split("<details")[0]  # what shows before More options is opened
-    assert "Campaign" in visible and 'type="file"' in visible and 'name="url"' in visible
-    assert "How many different clips?" in visible
-    assert "Make clips</button>" in form.split("</details>")[1]  # the button is outside Options
-    for folded in ("Creator", "Combine", "Instructions", "Caption", 'name="seconds"', 'name="review"'):
-        assert folded not in visible, folded  # tucked under Options
+    visible = form.split("<details")[0]  # what shows before More choices is opened
+    for shown in ("Choose a video", "Paste a link", "Who is it for?", "What do you want?", "Tap and talk", "Make clips</button>"):
+        assert shown in visible, shown
+    for folded in ("Creator", "How many different clips?", "Caption, only", 'name="seconds"', 'name="review"'):
+        assert folded not in visible, folded  # said out loud, or tucked under More choices
     assert form.count('name="seconds"') == 1 and 'name="length"' not in form  # one length picker, not two
 
 

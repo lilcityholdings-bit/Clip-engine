@@ -216,6 +216,74 @@ def seconds_range(value: str) -> tuple[int, int] | None:
     return int(lo), int(hi)
 
 
+_UNITS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+          "seventeen eighteen nineteen").split()
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60}
+_PLACE = r"(?:at|from|after|before|first|last|skip|past|around the|remove|cut|the)"
+
+
+def _digits(text: str) -> str:
+    """Spoken numbers as digits: "twenty five" is 25."""
+    tens, units = "|".join(_TENS), "|".join(_UNITS[1:10])
+    text = re.sub(rf"\b({tens})[\s-]({units})\b", lambda m: str(_TENS[m[1]] + _UNITS.index(m[2])), text)
+    text = re.sub(rf"\b({tens})\b", lambda m: str(_TENS[m[1]]), text)
+    text = re.sub(rf"\b({'|'.join(_UNITS)})\b", lambda m: str(_UNITS.index(m[1])), text)
+    return re.sub(r"\ba few\b", "3", re.sub(r"\b(?:a )?couple(?: of)?\b", "2", text))
+
+
+def length_for(seconds: float) -> str:
+    """The length choice closest to a number of seconds."""
+    return min(LENGTH_CHOICES, key=lambda k: abs(sum(map(int, k.split("-"))) / 2 - seconds))
+
+
+def understand(text: str, options: dict[str, str] | None = None) -> dict:
+    """What the owner said or typed, as form choices: how many clips, how long, which campaign, a link, a caption.
+
+    options: campaign id -> name. Anything not mentioned is "" (0 for count). No AI and no cost: the whole sentence
+    also goes to Claude as the instructions, so nothing said here is lost if it isn't recognised.
+    """
+    said = clean_text(text, 2000)
+    link = re.search(r"https?://\S+", said)
+    url = link[0].rstrip(".,)") if link else ""
+    words = _digits(re.sub(r"https?://\S+", " ", said).lower())
+    found = {"count": 0, "seconds": "", "campaign": "", "url": url, "caption": ""}
+
+    # length first, so the 30 in "a 30 second clip" isn't taken for a number of clips
+    words = re.sub(r"\bhalf a minute\b", "30 seconds", words)
+    words = re.sub(r"\b(?:a|1)[\s-]minute\b(?! in\b| mark\b)", "58 seconds", words)
+    words = re.sub(r"\bbetween (\d+) and (\d+)", r"\1 to \2", words)
+    span = re.search(r"\b(\d+)\s*(?:to|-|or)\s*(\d+)[\s-]*(?:seconds?|secs?)\b", words)
+    if span:
+        found["seconds"] = length_for((int(span[1]) + int(span[2])) / 2)
+        words = words.replace(span[0], " ")
+    for m in re.finditer(rf"(?:\b({_PLACE})\s+)?\b(\d+)[\s-]*(?:seconds?|secs?)\b(\s+(?:in|mark)\b)?", words):
+        if not found["seconds"] and not m[1] and not m[3]:
+            found["seconds"] = length_for(int(m[2]))
+    words = re.sub(r"\b\d+[\s-]*(?:seconds?|secs?|minutes?|mins?)\b", " ", words)
+    many = re.search(r"\b(\d+)\s+(?:[a-z']+\s+){0,3}?(?:clips?|shorts|reels|tiktoks)\b", words)
+    one = re.search(r"\b(?:make|cut|create|give|get|want|need|just|only)\s+(?:me\s+)?(?:a|an|one)\s+(?:[a-z']+\s+){0,3}?clip\b", words)
+    if many and int(many[1]):
+        found["count"] = min(MAX_VIDEOS, int(many[1]))
+    elif one:
+        found["count"] = 1
+
+    plain = f" {' '.join(re.findall(r'[a-z0-9]+', said.lower()))} "
+    hits = []
+    for key, name in (options or {}).items():
+        full = " ".join(re.findall(r"[a-z0-9]+", name.lower()))
+        if full and f" {full} " in plain:
+            hits.append((len(full), key))
+    if hits:
+        found["campaign"] = max(hits)[1]
+    elif re.search(r"\bmy own (?:clips?|videos?|page|channel)\b|\bno campaign\b|\bwithout a campaign\b", plain):
+        found["campaign"] = "_own" if "_own" in (options or {}) else ""
+
+    caption = re.search(r"\bcaption\s*(?:should |to |must )?(?:say|says|saying|is|be|:)[:,]?\s+[\"“]?([^\"”.!?]+[!?]?)", said, re.I)
+    if caption:
+        found["caption"] = caption[1].strip()[:150]
+    return found
+
+
 REDO_KEY = "redo_sources"
 REDO_DAYS = 3
 

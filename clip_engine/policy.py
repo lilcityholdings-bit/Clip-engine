@@ -14,6 +14,8 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
+from . import db
+
 MAX_HASHTAGS = 5  # Instagram's cap; well inside YouTube's 60 and TikTok's caption limit
 GENERIC_HASHTAGS = {
     "fyp", "foryou", "foryoupage", "fy", "viral", "viralvideo", "trending", "explore", "explorepage",
@@ -56,7 +58,8 @@ def similar(a: str, b: str) -> bool:
 
 
 def recent_titles(conn: sqlite3.Connection, days: int = RECENT_DAYS, limit: int = 40) -> list[str]:
-    rows = conn.execute("SELECT title FROM clips WHERE created_at >= datetime('now', ?) ORDER BY id DESC LIMIT ?",
+    rows = conn.execute("SELECT title FROM clips c WHERE created_at >= datetime('now', ?) AND " + db.NOT_REJECTED +
+                        " ORDER BY id DESC LIMIT ?",
                         (f"-{days} days", limit)).fetchall()
     return [r[0] for r in rows]
 

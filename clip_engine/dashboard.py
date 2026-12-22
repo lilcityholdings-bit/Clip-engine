@@ -126,6 +126,12 @@ video {{ width:100%; max-width:280px; aspect-ratio:9/16; object-fit:contain; bor
 .desc {{ white-space:pre-wrap; font-size:13px; color:var(--muted); }}
 a.button {{ display:inline-block; padding:8px 14px; border-radius:8px; border:1px solid var(--line); text-decoration:none; }}
 video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }}
+.talk {{ width:100%; font-size:18px; padding:14px 18px; margin-top:8px; border:2px solid var(--accent); }}
+.talk[hidden] {{ display:none; }} .talk.on {{ background:var(--bad); border-color:var(--bad); color:#fff; }}
+.pick {{ display:flex; gap:8px; }} .pick > * {{ flex:1; margin:0; text-align:center; font-size:16px; font-weight:600; padding:16px 6px; cursor:pointer;
+  border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); }}
+.pick b {{ display:block; font-size:26px; line-height:1.3; }} .hide-file {{ position:absolute; width:1px; height:1px; opacity:0; }}
+.hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
 .two {{ display:flex; gap:8px; }} .two form {{ flex:1; }}
 a.clip {{ display:flex; gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--line); text-decoration:none; color:var(--text); }}
 summary + a.clip {{ border-top:0; }} a.clip span {{ flex:1; }} a.clip small {{ display:block; font-size:14px; color:var(--muted); }}
@@ -220,6 +226,7 @@ main {{ padding-bottom:84px; }}
   }}
 }})();
 </script>
+{voice}
 </main></body></html>"""
 
 _CSS = PAGE.split("<style>", 1)[1].split("</style>", 1)[0].replace("{{", "{").replace("}}", "}")
@@ -304,11 +311,57 @@ function sendLink(form, btn, link) {
   }).catch(function () { status.textContent = 'Could not add the link. Try again.'; btn.disabled = false; });
   return false;
 }
+// What you said or typed fills in the choices for you (how many, how long, which campaign, a link, a caption).
+let understood = '', understanding = Promise.resolve();
+function understand(form) {
+  const text = form.notes.value.trim(), box = form.querySelector('.heard');
+  if (text === understood) return understanding;  // may still be on its way
+  understood = text;
+  if (!text) { box.textContent = ''; return understanding = Promise.resolve(); }
+  return understanding = fetch('/understand', {method: 'POST', body: new URLSearchParams({text: text})}).then(r => r.json()).then(got => {
+    if (got.count) form.count.value = got.count;
+    if (got.seconds) form.seconds.value = got.seconds;
+    if (got.campaign) form.campaign.value = got.campaign;
+    if (got.url && !form.url.value) { form.url.value = got.url; showLink(form); }
+    if (got.caption && !form.caption.value) form.caption.value = got.caption;
+    const pick = s => s.options[s.selectedIndex] ? s.options[s.selectedIndex].text : '';
+    box.innerHTML = '<b class="good">&#10003; Got it.</b> ';
+    box.append(form.count.value + (form.count.value === '1' ? ' clip' : ' clips')
+      + (form.seconds.value ? ', ' + pick(form.seconds) : '') + ', for ' + pick(form.campaign) + '.');
+  }).catch(function () { understood = ''; });  // the words still go along as instructions
+}
+function showFiles(form) {
+  const files = Array.from(form.file.files), box = form.querySelector('.picked');
+  box.textContent = files.length ? '\u2713 ' + (files.length === 1 ? files[0].name : files.length + ' files') : '';
+  form.querySelector('.several').style.display = files.length > 1 ? '' : 'none';
+}
+function showLink(form) {
+  const link = form.url.value.trim(), box = form.querySelector('.linknote');
+  form.url.style.display = '';
+  box.textContent = /tiktok\.com|instagram\.com|facebook\.com|fb\.watch/i.test(link)
+    ? 'This link can\u2019t be used: its video has a watermark. Choose the video file instead.'
+    : /youtube\.com|youtu\.be/i.test(link) ? 'YouTube often blocks this. If it doesn\u2019t work, choose the video file instead.' : '';
+}
+function pasteVideo(form) {
+  form.url.style.display = '';
+  if (!(navigator.clipboard && navigator.clipboard.readText)) { form.url.focus(); return; }
+  navigator.clipboard.readText().then(function (t) {
+    const m = (t || '').match(/https?:\/\/\S+/);
+    if (m) { form.url.value = m[0]; showLink(form); }
+    else { form.querySelector('.linknote').textContent = 'Copy the video\u2019s link first, then tap Paste a link again.'; }
+  }).catch(function () { form.url.focus(); });
+}
 function sendVideo(form, btn) {
+  if (window.listening) { window.listening.stop(); }
+  btn.disabled = true;
+  understand(form).then(function () { btn.disabled = false; submitVideo(form, btn); });
+  return false;
+}
+function submitVideo(form, btn) {
   const files = Array.from(form.file.files);
   const link = form.url ? form.url.value.trim() : '';
   if (!files.length && link) { return sendLink(form, btn, link); }
-  if (!files.length) { alert('Choose a file, or paste a video link.'); return false; }
+  if (!files.length) { alert('First choose a video, or paste a link.'); return false; }
   const bad = files.find(f => !/\\.(mp4|mov|mkv|webm|m4v|jpe?g|png|webp)$/i.test(f.name));
   if (bad) { alert(bad.name + ' is not a video or photo this can use. Use mp4, mov, mkv, webm, m4v, jpg, png or webp.'); return false; }
   const combine = form.mode.value === 'combine';
@@ -349,7 +402,10 @@ REFRESH_JS = """<script>
 setInterval(function () {
   var el = document.activeElement, busy = el && ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(el.tagName) >= 0;
   var playing = Array.prototype.some.call(document.querySelectorAll('video'), function (v) { return !v.paused; });
-  if (!busy && !playing && !window.uploading) location.replace(location.pathname + location.search + location.hash);
+  // a video picked, a link pasted or words spoken but not sent yet would be lost
+  var unsent = Array.prototype.some.call(document.querySelectorAll('input[type=file], input[type=url]:not([readonly]), textarea:not([readonly])'),
+    function (f) { return f.value && f.value !== f.defaultValue; });
+  if (!busy && !playing && !unsent && !window.uploading && !window.listening) location.replace(location.pathname + location.search + location.hash);
 }, 20000);
 </script>"""
 
@@ -420,6 +476,46 @@ function saveClip(url, name) {
 BIG = 'style="font-size:18px;padding:14px 18px;width:100%;margin-top:8px"'
 
 
+# Talk instead of type: the phone's own speech recognition (free, nothing to install). The button finds the text box
+# in its form. Phones without it keep the plain box, where the keyboard's microphone does the same.
+TALK = ('<button type="button" class="talk" onclick="talk(this)" hidden>&#127908; Tap and talk</button>'
+        '<div class="talknote muted" role="status"></div>')
+VOICE_JS = """<script>
+(function () {
+  var Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  window.listening = null;
+  if (Speech) document.querySelectorAll('.talk').forEach(function (b) { b.hidden = false; b.dataset.label = b.textContent; });
+  window.talk = function (btn) {
+    if (window.listening) { window.listening.stop(); return; }
+    var form = btn.form, box = form.notes, note = btn.nextElementSibling, before = box.value.trim(), heard = '';
+    var r = new Speech(), problem = '';
+    r.lang = navigator.language || 'en-US'; r.interimResults = true; r.continuous = false;
+    r.onresult = function (ev) {
+      heard = Array.prototype.map.call(ev.results, function (x) { return x[0].transcript; }).join(' ').trim();
+      if (ev.results.length > 1) {  // some phones repeat the whole sentence in every result: keep the longest
+        var last = ev.results[ev.results.length - 1][0].transcript.trim(), first = ev.results[0][0].transcript.trim();
+        if (last.toLowerCase().indexOf(first.toLowerCase()) === 0) heard = last;
+      }
+      box.value = (before ? before + ' ' : '') + heard;
+    };
+    r.onerror = function (ev) {
+      problem = ev.error === 'not-allowed' || ev.error === 'service-not-allowed'
+        ? 'The microphone is off for this page. Tap the icon left of the web address, then Permissions, and turn on Microphone.'
+        : ev.error === 'network' ? 'No internet for the microphone. Try again, or type it.'
+        : ev.error === 'aborted' ? '' : 'I didn\u2019t hear anything. Tap and try again.';
+    };
+    r.onend = function () {
+      window.listening = null; btn.classList.remove('on'); btn.textContent = btn.dataset.label;
+      note.textContent = problem || (heard ? 'Not right? Fix the words above, or tap to add more.' : 'I didn\u2019t hear anything. Tap and try again.');
+      if (heard && window.understand && form.querySelector('.heard')) window.understand(form);
+    };
+    window.listening = r; btn.classList.add('on'); btn.textContent = '\u25cf Listening... tap when done'; note.textContent = '';
+    try { r.start(); } catch (err) { r.onend(); }
+  };
+})();
+</script>"""
+
+
 def _length_select(blank: str) -> str:
     """The clip-length picker; `blank` is the first option (leave it to the engine, or keep the old length)."""
     return ('<select name="seconds" style="width:100%;font:inherit;padding:9px"><option value="">' + blank + '</option>'
@@ -433,7 +529,7 @@ def _redo_form(clip_id: int, back: str = "/") -> str:
             f'<input type="hidden" name="back" value="{back}">'
             f'<label>What should be different? <small>(this clip is deleted and a new one is made)</small></label>'
             f'<textarea name="notes" rows="3" maxlength="600" placeholder="Example: start at the funny part, '
-            f'no talking at the start"></textarea><label>Length</label>{_length_select("Keep the same length")}'
+            f'no talking at the start"></textarea>{TALK}<label>Length</label>{_length_select("Keep the same length")}'
             f'<button class="primary" style="margin-top:6px">Make a new version</button></form></details>')
 
 
@@ -459,6 +555,11 @@ def _pager(pick: int, total: int) -> str:
            else '<span class="button muted" style="opacity:.4">Next &#8250;</span>')
     return (f'<div class="row" style="justify-content:space-between;align-items:center;margin:8px 0">{prev}'
             f'<b>{pick + 1} of {total}</b>{nxt}</div>')
+
+
+def _why(c: dict) -> str:
+    """Why the engine picked this moment, in one plain sentence (nothing for clips made before it was recorded)."""
+    return f'<br><span class="muted">&#128161; {html.escape(c["why"])}</span>' if c.get("why") else ""
 
 
 def _link_step(p: dict, back: str) -> str:
@@ -508,7 +609,7 @@ def _next_task(conn, settings: Settings, pick: int = 0) -> str:
             _pager(pick, len(waiting)) +
             f'<video class="fit" controls playsinline preload="metadata" '
             f'src="/media/{e(c["media_token"])}.mp4"></video>'
-            f'<p><b>{e(c["title"])}</b></p>'
+            f'<p style="margin:8px 0"><b>{e(c["title"])}</b>{_why(c)}</p>'
             f'<div class="two"><form method="post" action="/review/reject" onsubmit="return confirm(\'Delete this clip?\')">'
             f'<input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/">'
             f'<button {BIG}>&#128078; Delete</button></form>'
@@ -627,40 +728,40 @@ def _own_video(conn, settings: Settings) -> str:
         queue_html = ('<div class="muted" style="margin:8px 0">Waiting to be clipped: '
                       + "; ".join(e(w.get("title") or (f"{len(w['files'])} files" if w.get("kind") == "project" else w["ref"][-40:]))
                                   for w in waiting) + '</div>')
-    campaign = ('<label>2. Campaign <small><a href="#campaigns">add or remove campaigns</a></small></label>'
-                f'<select name="campaign" style="width:100%;font:inherit;padding:9px">{options}</select>')
-    count = ('<label>3. How many different clips?</label>'
+    campaign = ('<label>Who is it for? <small><a href="#campaigns">add or remove campaigns</a></small></label>'
+                f'<select name="campaign" style="width:100%;font:inherit;padding:11px">{options}</select>')
+    count = ('<label>How many different clips?</label>'
              '<select name="count" style="width:100%;font:inherit;padding:9px">'
              + "".join(f'<option value="{n}"{" selected" if n == 2 else ""}>{n}</option>' for n in range(1, manual.MAX_VIDEOS + 1))
              + '</select>')
     review = ('<label style="margin-top:10px"><input type="checkbox" name="review" checked> Let me watch each clip before '
               'it can post</label>')
     seconds = '<label>Length</label>' + _length_select("Best (the engine decides)")
-    notes = ('<label>Instructions <small>(how to cut it or what to show)</small></label>'
-             '<textarea name="notes" rows="2" maxlength="600" placeholder="Example: use the part where he laughs, '
-             'no intro"></textarea>')
     caption = ('<label>Caption, only for videos with no talking <small>(one per line; empty = Claude writes '
                'it)</small></label><textarea name="caption" rows="2" maxlength="600"></textarea>')
     names = ('<label>Creator\'s name <small>(credited in the caption)</small></label><input type="text" name="creator">'
              '<label>Title</label><input type="text" name="title">')
-    several = ('<div class="checks" style="flex-direction:column;align-items:flex-start;margin-top:10px">'
-               '<b>When you pick several files:</b>'
-               '<label><input type="radio" name="mode" value="combine" checked> Combine them into new videos</label>'
-               '<label><input type="radio" name="mode" value="each"> Clip each video separately</label></div>')
+    several = ('<div class="checks several" style="display:none;margin-top:10px">'
+               '<b>You picked several files:</b><br>'
+               '<label><input type="radio" name="mode" value="combine" checked> Mix them into new videos</label><br>'
+               '<label><input type="radio" name="mode" value="each"> Clip each video by itself</label></div>')
     return (
-        '<section id="own-video"><h2>Add a video</h2>' + queue_html +
+        '<section id="own-video"><h2 style="font-size:17px;color:var(--text)">Make clips from a video</h2>' + queue_html +
         '<form onsubmit="return sendVideo(this, this.querySelector(\'button[type=submit]\'))">'
-        '<label>1. Video <small>(tap Choose file, then Files or Downloads for something you downloaded)</small></label>'
-        '<input type="file" name="file" multiple>'
-        '<input type="url" name="url" placeholder="or paste a link: YouTube, Google Drive..." inputmode="url" '
-        'style="margin-top:8px">' + campaign + count +
-        '<details style="margin-top:12px"><summary>Options (length, instructions, caption...)</summary>'
-        + seconds + notes + caption + names + several + review + '</details>'
+        '<input type="file" name="file" id="video-file" class="hide-file" multiple onchange="showFiles(this.form)">'
+        '<div class="pick"><label for="video-file"><b>&#127909;</b>Choose a video</label>'
+        '<button type="button" onclick="pasteVideo(this.form)"><b>&#128279;</b>Paste a link</button></div>'
+        '<div class="picked good" style="margin-top:6px;font-weight:600;overflow-wrap:anywhere"></div>'
+        '<input type="url" name="url" placeholder="Paste the video link here" inputmode="url" oninput="showLink(this.form)" '
+        'style="margin-top:8px;display:none"><div class="linknote bad"></div>' + several + campaign +
+        '<label>What do you want? <small>(say it or type it; you can leave it empty)</small></label>'
+        '<textarea name="notes" rows="3" maxlength="600" onchange="understand(this.form)" '
+        'placeholder="Make 3 clips, 20 seconds each. Use the funny parts."></textarea>' + TALK +
+        '<div class="heard" role="status" style="margin-top:8px"></div>'
         '<div class="muted status" style="margin:6px 0"></div>'
         f'<button class="primary" type="submit" {BIG}>Make clips</button>'
-        '<p class="muted" style="font-size:13px">TikTok, Instagram and Facebook links are refused (their videos carry a '
-        'watermark): use the original file. Pick <b>My own clips</b> as the campaign for videos that aren\'t part of '
-        'one.</p></form>'
+        '<details style="margin-top:14px"><summary>More choices</summary>'
+        + count + seconds + caption + names + review + '</details></form>'
         + UPLOAD_JS + '</section>')
 
 
@@ -1004,7 +1105,7 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
         times = "".join(f'<label>{e(PLATFORM_NAMES.get(p, p))} posts at <small>(Eastern time)</small></label>'
                         + _time_box("at", first) for p in platforms if p in auto)
         decide = (
-            f'<section><h2 style="font-size:17px;color:var(--text)">Do you want to post this clip?</h2><form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
+            f'<section><h2 style="font-size:17px;color:var(--text)">Do you want to post this clip?</h2>{_why(c)}<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
             f'<input type="hidden" name="choose" value="1"><input type="hidden" name="back" value="/clip/{c["id"]}">'
             f'<div class="checks"><b>Post to:</b> {_platform_checks(platforms)}</div>{times}'
             f'<div class="row" style="margin-top:8px"><button class="primary" {BIG}>&#128077; Yes, post it</button></div></form>'
@@ -1036,7 +1137,7 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
         + (f'<section>{_checklist_html(camp)}</section>' if camp and c["state"] == "approved" else "")
         + posting +
-        f'<section><h2>More</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS)))
+        f'<section><h2>More</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS + VOICE_JS)))
 
 
 def local_input(scheduled_at: str | None, now: datetime | None = None) -> str:
@@ -1231,7 +1332,7 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         own_video=_own_video(conn, settings),
         campaign_form=_campaign_form(form_values, editing=bool(form_values and form_values.get("id")),
                                      open_form=bool(form_values) or not campaigns.load(settings.data_dir)),
-        engine_note=_engine_note(conn, paused),
+        engine_note=_engine_note(conn, paused), voice=VOICE_JS,
         campaigns_open=" open" if form_values or not campaigns.load(settings.data_dir) else "",
         todo=_todo(conn, settings),
         nav_clips=_badge(len(pipeline.awaiting_review(conn)) + sum(len(c['posts']) for c in pipeline.ready_to_post(conn))),
@@ -1594,6 +1695,10 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     return self._redirect("/?" + urlencode({"notice": note}))
                 elif self.path == "/review/reject":
                     pipeline.reject(conn, int(self._form().get("id", ["0"])[0] or 0))
+                elif self.path == "/understand":
+                    names = {c.id: c.name for c in campaigns.live(campaigns.load(settings.data_dir)) + [campaigns.OWN]}
+                    got = manual.understand(self._form().get("text", [""])[0], names)
+                    return self._send(200, json.dumps(got).encode(), "application/json")
                 elif self.path == "/manual-video/link":
                     return self._add_video_link(conn)
                 elif self.path == "/settings/post-to":

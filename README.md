@@ -280,3 +280,38 @@ Red numbers on Clips and Links count what needs you. A link to a section in anot
   copied link). *Type the link instead* is the fallback when the phone blocks the clipboard.
 - **More:** folded boxes (Campaigns, Earnings with the total in its title, Trending, Settings) instead of one long page.
 - All buttons are at least 44px tall.
+
+## Talk to it (voice mode) and the three-tap Add screen
+
+This replaces the Add form described above. The Add tab shows **Choose a video**, **Paste a link**, **Who is it for?**, one box
+for what you want, **Tap and talk**, and **Make clips**. Everything else is under **More choices**.
+
+- **Tap and talk** uses the browser's own speech recognition (`SpeechRecognition`; Chrome on Android, Safari on iPhone). It is
+  free and needs no account. The phone's browser company turns the speech into text (Chrome sends the sound to Google); this
+  app only gets the text. Browsers without it hide the button, and the keyboard's microphone does the same job. It is also in
+  **Redo with changes**.
+- `manual.understand()` reads the sentence (spoken or typed) with plain rules, no AI cost: number of clips, length, campaign
+  name, a link, "the caption should say ...". It fills in the form and says back what it understood. The whole sentence also
+  goes to Claude as instructions, so nothing is lost if a part isn't recognised.
+- The page no longer refreshes itself while a video is picked, a link is pasted or words are waiting to be sent.
+
+## How moments are chosen and cut
+
+1. **Listen and measure.** Speech is transcribed; loudness and movement are measured every half second. Videos over
+   `MAX_TRANSCRIBE_MINUTES` are heard around their loudest parts and any time you mention ("at 1:20"), not just the start.
+2. **Pick.** A talking video (40+ words a minute) is picked from its words, with marks for loud, most replayed and
+   loud-but-wordless parts (laughter, cheering). Anything else (silent, music, gameplay with a few remarks) is picked from
+   about 36 still pictures spread over the video, plus its shot changes and liveliest stretches (`ai.pick_visual`). Your
+   instructions are followed in both.
+3. **Second look** (`ai.check_clips`). Claude sees five frames and the exact words of each rough cut, tightens the start and end
+   (at most 8 seconds), scores it again and drops weak ones. A few spare moments are asked for so there is a choice.
+4. **Cut.** Starts and ends sit on words or shot changes. Quiet pauses over 0.9 seconds are cut out of talking clips; loud
+   ones (a laugh) stay. A few stray words "heard" over music are never burned in as captions.
+5. **Say why.** Each clip stores one plain sentence on why it was picked (`clips.why`), shown where you decide.
+
+If Claude can't be reached for the pictures, the liveliest stretches are used instead of even slices. **Cost:** each video now
+uses one extra Claude call, and videos without talking use Claude too; both send pictures.
+
+Fixed at the same time: Redo of a silent video made the same clip again; a redone clip with a similar title was dropped as a
+repeat and the upload deleted; rejected clips used up the daily limit; a clip could end on a sliver of the next word; a good
+moment that ran too long was thrown away instead of trimmed.

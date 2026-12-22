@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS kv (
 """
 
 
+# A clip whose every post was rejected is gone as far as limits and repeated titles are concerned.
+NOT_REJECTED = ("(EXISTS (SELECT 1 FROM posts p WHERE p.clip_id = c.id AND p.status != 'rejected')"
+                " OR NOT EXISTS (SELECT 1 FROM posts p WHERE p.clip_id = c.id))")
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +78,18 @@ def connect(path: Path | str) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")  # dashboard reads while the worker writes
     conn.executescript(SCHEMA)
     _migrate_posts(conn)
+    _add_column(conn, "clips", "why", "TEXT")  # why Claude picked this moment, shown when you decide
     return conn
+
+
+def _add_column(conn: sqlite3.Connection, table: str, name: str, kind: str) -> None:
+    if name in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        return
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()  # another process added it first
 
 
 OLD_POSTS_UNIQUE = "UNIQUE (clip_id, platform)"
@@ -128,7 +144,9 @@ def put(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 
 def clips_today(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) FROM clips WHERE created_at >= datetime('now', '-1 day')").fetchone()[0]
+    """Clips made in the last day. Ones you rejected don't count: they never reach an account."""
+    return conn.execute("SELECT COUNT(*) FROM clips c WHERE created_at >= datetime('now', '-1 day') AND "
+                        + NOT_REJECTED).fetchone()[0]
 
 
 def posts_today(conn: sqlite3.Connection, platform: str) -> int:

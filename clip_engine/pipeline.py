@@ -394,7 +394,7 @@ def review_mode(conn: sqlite3.Connection) -> bool:
 
 def awaiting_review(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text,"
+        "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text, c.why,"
         " c.end_sec - c.start_sec AS seconds, GROUP_CONCAT(p.platform, ', ') AS platforms,"
         " MIN(p.scheduled_at) AS scheduled_at"
         " FROM clips c JOIN posts p ON p.clip_id = c.id WHERE p.status = 'review'"
@@ -490,7 +490,7 @@ def post_now(conn: sqlite3.Connection, post_id: int) -> None:
     conn.commit()
 
 
-CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score,"
+CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score, c.why,"
                 " c.end_sec - c.start_sec AS seconds")
 
 
@@ -590,7 +590,7 @@ def redo(conn: sqlite3.Connection, clip_id: int, notes: str, seconds: str = "") 
     """Reject a clip that hasn't been posted and queue its video again with the owner's changes. Returns a message
     for the owner; the clip is only rejected when the original video is still here to make a new one from."""
     notes = manual.clean_notes(notes)
-    seconds = manual.clean_seconds(seconds)
+    seconds = manual.clean_seconds(seconds) or manual.understand(notes)["seconds"]
     if not notes and not seconds:
         return "Say what you want changed first."
     notes = notes or f"make it {manual.LENGTH_CHOICES[seconds]} long"
@@ -603,18 +603,93 @@ def redo(conn: sqlite3.Connection, clip_id: int, notes: str, seconds: str = "") 
     earlier = (f" (an earlier version of this started at {row['start_sec']:.0f}s and ended at {row['end_sec']:.0f}s "
                f"and was rejected)" if item.get("kind") != "project" else " (an earlier version was rejected)")
     manual.add(conn, {**item, "count": 1, "review": True, "redo": True, "attempts": 0,
-                      "seconds": seconds or item.get("seconds", ""), "notes": manual.clean_notes(f"{notes}{earlier}")})
+                      "seconds": seconds or item.get("seconds", ""), "notes": manual.clean_notes(f"{notes}{earlier}"),
+                      "avoid": [*item.get("avoid", []), [row["start_sec"], row["end_sec"]]]})
     delete_clip(conn, clip_id)
     return "Got it. A new version is being made with your changes."
 
 
 def snap_to_words(clip: dict, words: list[dict]) -> dict:
-    """Start exactly on the first spoken word and end just after the last, so there's no dead air."""
-    inside = [w for w in words if w["start"] >= clip["start"] - 0.3 and w["end"] <= clip["end"] + 0.3]
+    """Start exactly on the first spoken word and end just after the last, so there's no dead air (and no sliver of
+    the word before or after)."""
+    inside = [i for i, w in enumerate(words) if w["start"] >= clip["start"] - 0.3 and w["end"] <= clip["end"] + 0.3]
     if inside:
-        clip["start"] = max(0.0, inside[0]["start"] - 0.05)
-        clip["end"] = inside[-1]["end"] + 0.25
+        first, last = inside[0], inside[-1]
+        before = words[first - 1]["end"] if first else 0.0
+        after = words[last + 1]["start"] if last + 1 < len(words) else float("inf")
+        clip["start"] = max(0.0, min(words[first]["start"], max(before, words[first]["start"] - 0.05)))
+        clip["end"] = max(words[last]["end"], min(after, words[last]["end"] + 0.25))
     return clip
+
+
+def _measure(what: str, run, *args) -> list[float]:
+    """A measurement that only makes the choice better: without it the engine still picks clips."""
+    try:
+        return run(*args)
+    except Exception:
+        log.exception("could not measure the %s", what)
+        return []
+
+
+def _rejected_spans(item: dict | None) -> list[tuple[float, float]]:
+    return [tuple(s) for s in (item or {}).get("avoid", [])]
+
+
+def _visual_clips(claude, video: Path, src: sources.Source, item: dict | None, segments: list[dict], loud: list[float],
+                  lo: int, hi: int, count: int, want: int, rules: str, record: str, work: Path) -> tuple[list[dict], bool]:
+    """Clips for a video carried by its picture. Claude looks at stills from all of it and picks the moments; if it
+    can't be asked, the liveliest stretches are used. Returns (clips, whether Claude picked them)."""
+    cuts = _measure("shot changes", media.scene_cuts, video)
+    active = moments.activity(_measure("movement", media.motion, video, src.duration), loud)
+    avoid = _rejected_spans(item)
+    hi = min(hi, 58)
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        frames = [(t, media.frame_at(video, work / "look.jpg", t)) for t in moments.look_times(active, src.duration)]
+        lines = "\n".join(f"[{s['start']:.1f}-{s['end']:.1f}] {s['text'].strip()}" for s in segments[:200])
+        clips = ai.pick_visual(
+            claude, frames, source_title=src.title, duration=src.duration, cuts=cuts,
+            lively=moments.best_windows(cuts, active, src.duration, lo, hi, 5) if active else [],
+            min_sec=lo, max_sec=hi, count=count, want=want, rules=rules, track_record=record, lines=lines, avoid=avoid)
+        if clips:
+            return clips, True
+    except Exception:
+        log.exception("Claude could not look at %s; using its liveliest parts", src.identifier)
+    spans = moments.best_windows(cuts, active, src.duration, lo, hi, count, avoid)
+    return [{"start": a, "end": b, "title": "", "description": "", "tags": [], "hook_text": "", "hashtags": [],
+             "score": None} for a, b in spans], False
+
+
+def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work: Path, duration: float, **limits) -> list[dict]:
+    """Have Claude watch the rough cuts before any is made. Without its answer the first choice stands."""
+    count = limits["count"]
+    if not clips:
+        return clips
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        frames = []
+        for c in clips:
+            length = c["end"] - c["start"]
+            times = [c["start"] + 0.2, *(c["start"] + length * f for f in (0.25, 0.5, 0.75)), c["end"] - 0.3]
+            frames.append([(t, media.frame_at(video, work / "check.jpg", t)) for t in times])
+        return ai.check_clips(claude, clips, frames, words, duration=duration, **limits)
+    except Exception:
+        log.exception("could not check the cuts; keeping the first choice")
+        return clips[:count]
+
+
+def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float], out: Path, shortest: float):
+    """(video, start, end, words) to render: a copy with long quiet pauses cut out, or the original as it is."""
+    as_is = (video, clip["start"], clip["end"], words)
+    spans = moments.talking_spans(words, clip["start"], clip["end"], loud)
+    length = sum(b - a for a, b in spans)
+    if len(spans) < 2 or length < min(shortest, 10):
+        return as_is
+    try:
+        return media.join_spans(video, out, spans), 0.0, length, moments.retime(words, spans)
+    except Exception:
+        log.exception("could not cut the pauses out; keeping the clip as it is")
+        return as_is
 
 
 MAX_UPLOAD_ATTEMPTS = 3
@@ -745,14 +820,26 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 conn.commit()
                 finished = True
                 return 0
+        notes = (job.item or {}).get("notes", "")
+        lo, hi = strategy.length_range(arms)
+        if job.item and (length := manual.seconds_range(job.item.get("seconds", ""))):
+            lo, hi = length  # the length you asked for, instead of one the engine is testing
         # Go straight to the most replayed parts when YouTube has that data.
         windows = moments.windows(src.heatmap, src.duration)
-        segments, words = [], []
+        segments, words, loud = [], [], []
         if not job.whole and media.has_audio(video):  # a silent file can't be transcribed
+            loud = _measure("sound", media.loudness, video)
+            if not windows and src.duration > media.MAX_TRANSCRIBE_SEC:
+                windows = moments.loud_windows(loud, src.duration)  # too long to hear it all: listen where it is loudest
+            if windows:  # and always where you said to look
+                windows = moments.merge([*windows, *((max(0.0, t - 60), min(src.duration or t + 120, t + 120))
+                                                     for t in moments.asked_times(notes) if not src.duration or t < src.duration)])
             segments, words = media.transcribe(video, settings.whisper_model, windows or None)
-        lo, hi = strategy.length_range(arms)
-        if job.item and (chosen := manual.seconds_range(job.item.get("seconds", ""))):
-            lo, hi = chosen  # the length you asked for, instead of one the engine is testing
+        heard = sum(b - a for a, b in windows) or min(src.duration, media.MAX_TRANSCRIBE_SEC)
+        talking = moments.talks_enough(words, heard)
+        rules = _with_notes(caption_rules(campaign), notes)
+        extra = min(remaining + 3, 2 * remaining)  # a few spares, so the second look has something to choose from
+        want = min(asked or MIN_CLIPS_PER_UPLOAD, remaining) if job.item else 0
         visual = False
         if job.whole:
             # Built from your own files: the whole video is the clip, never cut up or re-framed.
@@ -762,54 +849,55 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             clips = [{"start": a, "end": min(b, a + media.COMPILATION_MAX_SEC), "title": t, "description": "",
                       "tags": [], "hook_text": "", "hashtags": [], "score": None}
                      for (a, b), t in zip(spans, names)][:remaining]
-        elif moments.has_speech(words):
+        elif talking or (moments.has_speech(words) and campaign is None):
             moments.mark_replayed(segments, src.heatmap)
             recent = policy.recent_titles(conn)
+            short = arms["format"] == "short"
             clips = ai.pick_clips(
-                claude, segments, source_title=src.title, fmt=arms["format"],
-                min_sec=lo, max_sec=hi, title_style=arms["title_style"], count=remaining,
-                rules=_with_notes(caption_rules(campaign), (job.item or {}).get("notes", "")),
-                track_record=track_record(conn),
-                recent_titles=recent,
+                claude, moments.add_sounds(segments, loud), source_title=src.title, fmt=arms["format"],
+                min_sec=lo, max_sec=hi, title_style=arms["title_style"], count=extra if short else remaining,
+                rules=rules, track_record=track_record(conn), recent_titles=recent,
                 trends=trends.as_prompt(trends.brief(conn, claude, niche_of(campaign, arms), settings.trend_region)),
-                want=min(asked or MIN_CLIPS_PER_UPLOAD, remaining) if job.item else 0,
+                want=want,
             )
-        elif campaign and campaign.approved_captions:
-            # Nothing to read, but the caption is dictated anyway: cut the picture along its shot changes.
+            if short:
+                clips = _second_look(claude, video, clips, words, work, src.duration, min_sec=lo, max_sec=hi,
+                                     count=extra, want=want, rules=rules)
+        elif campaign is not None:
+            # Carried by the picture (silent, music only, or a game with a few remarks): Claude looks at it.
             visual, recent = True, []
-            spans = moments.visual_windows(media.scene_cuts(video), src.duration, min(hi, 58), remaining)
-            clips = [{"start": a, "end": b, "title": "", "description": "", "tags": [], "hook_text": "",
-                      "hashtags": [], "score": None} for a, b in spans]
-            log.info("no speech in %s; cutting %d clips by shot changes", src.identifier, len(clips))
-        elif campaign is not None and not job.whole:
-            # Nothing is said (silent or music only): cut along the shot changes and caption from your own words,
-            # or let Claude describe what it sees.
-            visual, recent = True, []
+            if not moments.has_speech(words):
+                segments, words = [], []  # over music Whisper invents a few words: never burn those in as captions
             mine = [c for c in (job.item or {}).get("caption", []) if c]
-            span_max = min(hi, 58)
-            spans = moments.visual_windows(media.scene_cuts(video), src.duration, span_max, min(remaining, len(mine) or remaining))
-            if mine:
-                captions = (mine * len(spans))[:len(spans)] if len(mine) >= len(spans) else mine
-                spans = spans[:len(captions)]
-            else:
+            fixed_words = bool(campaign.approved_captions)
+            most = remaining if fixed_words else min(remaining, len(mine) or remaining)
+            clips, picked = _visual_clips(claude, video, src, job.item, segments, loud, lo, hi, most, min(want or most, most),
+                                          rules, track_record(conn), work)
+            if picked:
+                clips = _second_look(claude, video, clips, words, work, src.duration, min_sec=min(lo, int(src.duration)),
+                                     max_sec=min(hi, 58), count=most, want=min(want or 1, most), rules=rules)
+            if mine and not fixed_words:
+                clips = [{**c, "title": t} for c, t in zip(clips, mine)]
+            elif not picked and clips and not fixed_words:
                 try:
-                    frames = [media.frame_at(video, work / f"cap{n}.jpg", (a + b) / 2) for n, (a, b) in enumerate(spans)]
+                    frames = [media.frame_at(video, work / f"cap{n}.jpg", (c["start"] + c["end"]) / 2)
+                              for n, c in enumerate(clips)]
                     captions = ai.caption_from_frames(
-                        claude, frames, "; ".join(x for x in (campaign.label, campaign.niche, campaign.rules) if x),
-                        (job.item or {}).get("notes", "")) if frames else []
+                        claude, frames, "; ".join(x for x in (campaign.label, campaign.niche, campaign.rules) if x), notes)
                 except Exception:
                     log.exception("could not caption %s from its pictures", src.identifier)
-                    captions = [f"{src.title} ({n})" if len(spans) > 1 else src.title for n in range(1, len(spans) + 1)]
-            clips = [{"start": a, "end": b, "title": t, "description": "", "tags": [], "hook_text": "",
-                      "hashtags": [], "score": None} for (a, b), t in zip(spans, captions)]
-            log.info("no speech in %s; cutting %d clips by shot changes with %s captions", src.identifier, len(clips),
-                     "your" if mine else "picture-based")
+                    captions = [f"{src.title} ({n})" if len(clips) > 1 else src.title for n in range(1, len(clips) + 1)]
+                clips = [{**c, "title": t} for c, t in zip(clips, captions)]
+            log.info("%s is carried by its picture; %d clips picked by %s", src.identifier, len(clips),
+                     "Claude" if picked else "movement and sound")
         else:
             _note(conn, f'No speech was found in "{src.title}", so there was nothing to pick clips from.')
             finished = True
             return 0
         taken: list[tuple[float, float]] = []  # the footage of the clips made so far: each must be different
-        for i, clip in enumerate(clips):
+        for clip in clips:
+            if queued >= remaining:
+                break  # the rest were spares
             if not visual and not moments.same_window(clip, segments):
                 log.info("skipping clip that crosses a transcript gap: %s", clip["title"])
                 continue
@@ -831,7 +919,11 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                     log.info("skipping clip that looks like a repeat of %r: %s", twin, clip["title"])
                     continue
                 recent.append(clip["title"])
-            clip = snap_to_words(clip, words)
+            clip = snap_to_words(clip, words) if not visual else dict(clip)
+            if campaign and not job.whole:  # snapping to a word must not reach back into the skipped start or end
+                clip["start"] = max(clip["start"], campaign.trim_start)
+                if campaign.trim_end:
+                    clip["end"] = min(clip["end"], src.duration - campaign.trim_end)
             if not moments.is_distinct((clip["start"], clip["end"]), taken):
                 log.info("skipping clip that repeats footage of one already made: %s", clip["title"])
                 continue
@@ -848,23 +940,26 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 clip["end"] = min(clip["end"], clip["start"] + 59)
             slot = slot_at(first_slot, queued).strftime("%Y-%m-%d %H:%M:%S")
             token = secrets.token_hex(16)
+            cut, start, end, spoken = video, clip["start"], clip["end"], words
+            if not visual and arms["format"] == "short":
+                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo)
             if job.whole:
                 frame = Layout("blur")
             else:
-                frame = media.plan_layout(video, clip["start"], clip["end"]) if arms["format"] == "short" else None
+                frame = media.plan_layout(cut, start, end) if arms["format"] == "short" else None
             out = media.render(
-                video, out_dir / f"{token}.mp4", clip["start"], clip["end"], arms["format"],
-                media.captions_ass(words, clip["start"], clip["end"], arms["format"], clip.get("hook_text", ""),
+                cut, out_dir / f"{token}.mp4", start, end, arms["format"],
+                media.captions_ass(spoken, start, end, arms["format"], clip.get("hook_text", ""),
                                    center=bool(frame and frame.kind == "stack")),
                 frame=frame,
                 music=library.get(arms.get("music", "none")),
             )
             cur = conn.execute(
                 "INSERT INTO clips (source_identifier, campaign_id, start_sec, end_sec, title, description, tags,"
-                " arms, file_path, media_token, ai_score, hook_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " arms, file_path, media_token, ai_score, hook_text, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (src.identifier, campaign.id if campaign and not campaign.personal else None, clip["start"], clip["end"], clip["title"],
                  description or compose_description(clip, job.footer), json.dumps(clip["tags"]), json.dumps(arms),
-                 str(out), token, clip.get("score"), clip.get("hook_text", "")),
+                 str(out), token, clip.get("score"), clip.get("hook_text", ""), (clip.get("why") or "")[:200]),
             )
             reviewing = review_mode(conn) or bool(job.item and job.item.get("review"))
             for platform in platforms:
@@ -886,7 +981,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             Path(src.video_url).unlink(missing_ok=True)  # the combined copy; your own files are kept for a retry
         if job.item and job.item.get("kind") in ("file", "project"):
             attempts = job.item.get("attempts", 0) + 1
-            if (finished or queued) and job.item.get("review") and queued:
+            if queued and job.item.get("review"):
                 manual.keep_for_redo(conn, src.identifier, {**job.item, "redo": False, "attempts": 0})  # a few days
             elif finished or queued or attempts >= MAX_UPLOAD_ATTEMPTS:
                 manual.discard(job.item)  # used (or given up on): free the disk

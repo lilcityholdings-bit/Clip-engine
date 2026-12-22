@@ -167,7 +167,14 @@ def pick_clips(
         "(a tease of the payoff, not the title repeated). "
         "score: 1-10, how likely a stranger scrolling past watches this to the end and "
         "shares it. Be harsh: 5 is an average clip, 8+ is rare. Only return moments that "
-        "are genuinely strong; returning fewer clips is better than weak ones."
+        "are genuinely strong; returning fewer clips is better than weak ones. "
+        "why: one short plain sentence a 10-year-old understands, saying why people will watch this moment.\n\n"
+        "How to judge a moment, in this order: (1) the first line alone makes a stranger stop: a surprise, a bold "
+        "claim, a question, a conflict or something going wrong; (2) there is a payoff inside the clip: the answer, "
+        "the punchline, the result, the reaction; (3) it needs no earlier context: no 'he', 'that' or 'as I said' "
+        "pointing at something the viewer never saw; (4) someone would send it to a friend. A moment missing its hook "
+        "or its payoff scores 5 at most. Read the whole transcript before choosing, compare the candidates, and move "
+        "each start as late and each end as early as the moment allows."
     )
     want = min(want, count)
     if want > 1:
@@ -203,6 +210,23 @@ def pick_clips(
     if rules:
         prompt += f"\n\nThe creator's rules for clips (must follow): {rules}"
     clips = _json_call(client, prompt, schema, effort="high")["clips"]
+    return keep_best(clips, min_sec, max_sec, fmt, count, want, [s["end"] for s in transcript])
+
+
+def fit_length(clip: dict, min_sec: float, max_sec: float, ends: list[float]) -> dict:
+    """A moment that runs too long is a good moment with a loose end: stop at the last sentence (or shot) that fits
+    instead of throwing it away."""
+    if clip["end"] - clip["start"] > max_sec + 3:
+        fits = [e for e in ends if min_sec <= e - clip["start"] <= max_sec]
+        if fits:
+            return {**clip, "end": max(fits)}
+    return clip
+
+
+def keep_best(clips: list[dict], min_sec: float, max_sec: float, fmt: str, count: int, want: int,
+              ends: list[float]) -> list[dict]:
+    """The strongest clips of the right length, best first and never sharing footage, topped up to `want`."""
+    clips = [fit_length(c, min_sec, max_sec, ends) for c in clips]
     valid, spare = [], []
     for c in clips:
         length = c["end"] - c["start"]
@@ -226,6 +250,117 @@ def pick_clips(
         if moments.is_distinct(c, kept):
             kept.append(c)
     return kept[:count]
+
+
+def _image(jpeg: bytes) -> dict:
+    import base64
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                        "data": base64.b64encode(jpeg).decode()}}
+
+
+def _object(**fields) -> dict:
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+TEXT, NUMBER, WHOLE = {"type": "string"}, {"type": "number"}, {"type": "integer"}
+VISUAL_SCHEMA = _object(clips={"type": "array", "items": _object(
+    start=NUMBER, end=NUMBER, title=TEXT, hook_text=TEXT, hashtags={"type": "array", "items": TEXT}, score=WHOLE, why=TEXT)})
+CHECK_SCHEMA = _object(clips={"type": "array", "items": _object(
+    clip=WHOLE, keep={"type": "boolean"}, start=NUMBER, end=NUMBER, title=TEXT, hook_text=TEXT, score=WHOLE, why=TEXT)})
+
+
+def pick_visual(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], *, source_title: str, duration: float,
+                cuts: list[float], lively: list[tuple[float, float]], min_sec: int, max_sec: int, count: int,
+                want: int = 0, rules: str = "", track_record: str = "", lines: str = "",
+                avoid: list[tuple[float, float]] | None = None) -> list[dict]:
+    """Choose clips from a video carried by its picture (no talking, music only, a game with a few remarks).
+
+    frames: (time, JPEG) in order. lively: the stretches where the picture moves most and the sound is loudest.
+    """
+    def spans(items) -> str:
+        return ", ".join(f"{a:.1f}-{b:.1f}" for a, b in items) or "none"
+    ask = min(max(want, 1), count)
+    content: list[dict] = [{"type": "text", "text": (
+        f"You are cutting short vertical clips (TikTok, Reels, Shorts) from \"{source_title}\", a {duration:.0f} second "
+        "video that is carried by its picture: little or nothing is said. You see still frames with their times in "
+        "seconds. Work out what happens in the video, then find the moments people would stop scrolling for.")}]
+    for t, jpeg in frames:
+        content += [{"type": "text", "text": f"{t:.1f}s:"}, _image(jpeg)]
+    shown = cuts if len(cuts) <= 150 else cuts[::len(cuts) // 150 + 1]
+    text = (
+        f"Shot changes (seconds): {', '.join(f'{c:.1f}' for c in shown) or 'none, one long shot'}.\n"
+        f"Measured liveliest stretches (most movement and sound): {spans(lively)}. A hint only: shaking or a spinning "
+        "camera also measures as lively, so trust what you see.\n"
+        + (f"The few words spoken:\n{lines}\n" if lines else "")
+        + f"\nReturn {ask} to {count} different moments, best first, each {min_sec} to {max_sec} seconds long (the whole "
+        f"video if it is shorter) and between 0 and {duration:.1f}. They must not overlap.\n"
+        "A good silent clip opens on the action or the most striking picture, never on a build-up, a black screen, a logo "
+        "or a menu; something changes or pays off inside it (a reveal, a win, a fail, a before and after, a close "
+        "call, a finished result); and it ends just after that payoff. Start and end on a shot change where one is "
+        "near.\n"
+        "title: at most 80 characters, says plainly what the viewer sees in a way that makes them curious. hook_text: 2 to 6 "
+        "words shown on screen for the first 3 seconds, a tease of what is coming. With no voice, these words do the "
+        "job of the opening line. Both must be true to the frames: no names, numbers or claims you can't see, no emoji, "
+        "no clickbait. hashtags: 3 to 5 specific ones. score: 1 to 10, how likely a stranger watches to the end; 5 is "
+        "average. why: one short plain sentence a 10-year-old understands, saying why people will watch it.")
+    if avoid:
+        text += (f"\n\nThe owner already rejected the clip(s) at {spans(avoid)} seconds. Unless their instructions ask for "
+                 "the same part, choose a clearly different moment.")
+    if track_record:
+        text += "\n\nHow this channel's past clips performed (learn from the winners):\n" + track_record
+    if rules:
+        text += f"\n\nRules and instructions (must follow): {rules}"
+    content.append({"type": "text", "text": text})
+    clips = []
+    for c in _json_call(client, content, VISUAL_SCHEMA, effort="high")["clips"]:
+        c = {**c, "start": max(0.0, c["start"]), "end": min(duration, c["end"]), "description": "", "tags": []}
+        clips.append(moments.snap_to_cuts(c, [0.0, *cuts, duration], min(min_sec, duration), max_sec))
+    return keep_best(clips, min(min_sec, duration), max_sec, "short", count, max(want, 1), [*cuts, duration])
+
+
+def check_clips(client: anthropic.Anthropic, clips: list[dict], frames: list[list[tuple[float, bytes]]],
+                words: list[dict], *, min_sec: int, max_sec: int, count: int, want: int = 0, rules: str = "",
+                duration: float = 0) -> list[dict]:
+    """A second look, like an editor watching the rough cuts: sees the pictures and the exact words of each
+    candidate, tightens its start and end, and drops the ones that don't hold up. Returns the best `count`."""
+    content: list[dict] = [{"type": "text", "text": (
+        "You are the final editor for short vertical clips. Another editor proposed the cuts below. For each you see frames "
+        "and what is said, with exact times in seconds. Judge each one as a stranger scrolling past, not as "
+        "its maker.")}]
+    for i, clip in enumerate(clips):
+        near = [w for w in words if clip["start"] - 8 <= w["start"] <= clip["end"] + 8]
+        said = " ".join(f"[{w['start']:.1f}]{w['word'].strip()}" for w in near) or "(nothing said)"
+        content.append({"type": "text", "text": (
+            f"Clip {i}: {clip['start']:.1f} to {clip['end']:.1f}. Title: {clip['title']!r}. On-screen hook: "
+            f"{clip.get('hook_text', '')!r}. First score: {clip.get('score')}.\nWords from 8 seconds before to 8 seconds "
+            f"after it: {said}")})
+        for t, jpeg in frames[i]:
+            content += [{"type": "text", "text": f"{t:.1f}s:"}, _image(jpeg)]
+    content.append({"type": "text", "text": (
+        "For every clip answer: does the first second grab (picture and words together)? Is the payoff inside, and does the "
+        "clip end right after it? Does it make sense alone? Then set start and end: move the start later past any warm-up "
+        "or earlier if the hook is cut off; move the end to just after the payoff; never cut a sentence. Move each by at "
+        f"most 8 seconds and keep the length {min_sec} to {max_sec} seconds. keep: false if it is boring, confusing, blurry, "
+        "a black or menu screen, or breaks a rule. score: your own honest 1 to 10 (5 is average, 8 is rare). title and "
+        "hook_text: keep them if they are good and true to what is seen and said, otherwise fix them. why: one short plain "
+        "sentence a 10-year-old understands, saying why people will watch it."
+        + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))})
+    verdicts = {v["clip"]: v for v in _json_call(client, content, CHECK_SCHEMA, effort="medium")["clips"]}
+    out = []
+    for i, clip in enumerate(clips):
+        v = verdicts.get(i)
+        if v is None:
+            out.append(clip)
+            continue
+        new = {**clip, "score": v["score"] if v["keep"] else min(v["score"], MIN_SPARE_SCORE), "why": v["why"],
+               "title": v["title"].strip() or clip["title"], "hook_text": v["hook_text"].strip()}
+        near = abs(v["start"] - clip["start"]) <= 8.5 and abs(v["end"] - clip["end"]) <= 8.5
+        inside = v["start"] >= 0 and (not duration or v["end"] <= duration + 0.1)
+        if near and inside and min_sec - 1 <= v["end"] - v["start"] <= max_sec + 1:
+            new |= {"start": v["start"], "end": v["end"]}
+        out.append(new)
+    shortest = min([min_sec, *(c["end"] - c["start"] for c in clips)])  # a short video is allowed to stay short
+    return keep_best(out, shortest, max_sec, "short", count, want, [])
 
 
 ARRANGE_SCHEMA = {

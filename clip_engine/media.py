@@ -202,6 +202,50 @@ def scene_cuts(video: Path, threshold: float = 0.3) -> list[float]:
     return sorted({round(float(t), 2) for t in re.findall(r"pts_time:([0-9.]+)", result.stderr)})
 
 
+def _numbers(args: list[str], size: int):
+    """Run ffmpeg and yield its raw output `size` bytes at a time, so a long video never fills the memory."""
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", *args, "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        while len(block := proc.stdout.read(size)) == size:
+            yield block
+    finally:
+        proc.stdout.close()
+        proc.kill()
+        proc.wait()
+
+
+def loudness(video: Path) -> list[float]:
+    """How loud the video is in each half second (0 is silence). Empty without sound."""
+    import numpy as np
+    out = []
+    for block in _numbers(["-i", str(video), "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le"], 8000):  # 0.5 s
+        samples = np.frombuffer(block, dtype=np.int16).astype(np.float64)
+        out.append(float(np.sqrt(np.mean(samples ** 2))))
+    return out
+
+
+def motion(video: Path, seconds: float = 0) -> list[float]:
+    """How much the picture changes in each half second, on a tiny grey copy. Long videos use key frames only."""
+    import numpy as np
+    quick = ["-skip_frame", "nokey"] if seconds > 1200 else []
+    out, last = [], None
+    for block in _numbers([*quick, "-i", str(video), "-an", "-vf", "fps=2,scale=64:36,format=gray", "-f", "rawvideo"], 64 * 36):
+        frame = np.frombuffer(block, dtype=np.uint8).astype(np.int16)
+        out.append(0.0 if last is None else float(np.mean(np.abs(frame - last))))
+        last = frame
+    return out
+
+
+def join_spans(video: Path, out: Path, spans: list[tuple[float, float]]) -> Path:
+    """Copy only the given parts of the video, back to back (used to cut long pauses out of a talking clip)."""
+    base = spans[0][0]
+    keep = "+".join(f"between(t,{a - base:.3f},{b - base:.3f})" for a, b in spans)
+    _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{base:.3f}", "-i", str(video), "-t", f"{spans[-1][1] - base:.3f}",
+          "-vf", f"fps=30,select='{keep}',setpts=N/30/TB", "-af", f"asetpts=PTS-STARTPTS,aselect='{keep}',asetpts=N/SR/TB",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-b:a", "192k", str(out)])
+    return out
+
+
 def has_audio(video: Path) -> bool:
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
                           "-of", "csv=p=0", str(video)], capture_output=True, text=True).stdout
