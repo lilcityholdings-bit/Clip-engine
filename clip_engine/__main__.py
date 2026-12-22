@@ -172,7 +172,7 @@ def main(argv: list[str]) -> int:
         pipeline.chain_next(conn, made)
         if made:
             pipeline.set_status(conn, "done", f"Made {made} new clip{'s' if made > 1 else ''}. Scroll up to review "
-                                              f"{'them' if made > 1 else 'it'}.")
+                                              f"{'them' if made > 1 else 'it'}. {db.get(conn, 'produce_note')}".strip())
         else:
             pipeline.set_status(conn, "idle", db.get(conn, "produce_note") or "No clips were made this time.")
     elif command == "publish":

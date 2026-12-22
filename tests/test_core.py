@@ -1,6 +1,6 @@
 import json
 import random
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -257,10 +257,11 @@ def test_score_sums_views_across_platforms(conn, tmp_path):
     settings = Settings(data_dir=tmp_path, score_after_hours=48)
     clip_id, _ = _add_clip(conn, tmp_path)
     fresh_id, _ = _add_clip(conn, tmp_path)
+    old = (datetime.utcnow() - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
     conn.executemany(
         "INSERT INTO posts (clip_id, platform, status, scheduled_at, external_id, posted_at)"
         " VALUES (?, ?, 'posted', datetime('now'), ?, ?)",
-        [(clip_id, "youtube", "y1", "2020-01-01 00:00:00"), (clip_id, "tiktok", "t1", "2020-01-01 00:00:00"),
+        [(clip_id, "youtube", "y1", old), (clip_id, "tiktok", "t1", old),
          (fresh_id, "youtube", "y2", datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))])
     yt, tt = FakePub("youtube"), FakePub("tiktok")
     yt.views_by_id = {"y1": (500, 3)}
@@ -356,7 +357,7 @@ def test_produce_campaign_mode_end_to_end(conn, tmp_path, monkeypatch):
     captured_hooks = []
     real_captions = media.captions_ass
     monkeypatch.setattr(media, "captions_ass",
-                        lambda w, s, e, f, hook="", center=False: captured_hooks.append((hook, center))
+                        lambda w, s, e, f, hook="", center=False, look=None: captured_hooks.append((hook, center))
                         or real_captions(w, s, e, f, hook, center))
     claude = _claude_returning({"clips": [
         {"start": 1, "end": 37, "title": "Clip", "description": "desc", "tags": ["a"], "hook_text": "Wait for it",

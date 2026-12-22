@@ -519,7 +519,7 @@ def test_manual_views_come_from_public_page(monkeypatch):
     monkeypatch.setattr(camp, "_ydl", lambda opts: FakeYDL({"https://tiktok.com/v/1": 1234}))
     pub = platforms.ManualPublisher("tiktok")
     assert pub.stats(["https://tiktok.com/v/1", "https://instagram.com/reel/x"]) == {
-        "https://tiktok.com/v/1": (1234, 0), "https://instagram.com/reel/x": (0, 0)}
+        "https://tiktok.com/v/1": (1234, 0)}  # one that can't be read is left out, not counted as 0 views
     with pytest.raises(platforms.PublishError):
         pub.publish({}, None, "")
 

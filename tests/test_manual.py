@@ -1630,7 +1630,9 @@ def test_the_main_page_is_short_upload_then_clips_then_links(server, tmp_path):
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
     form = page.split('id="own-video"')[1].split("</section>")[0]
-    visible = form.split("<details")[0]  # what shows before More choices is opened
+    before, like = form.split('<details id="like"')
+    assert "Choose example" in like.split("</details>")[0]  # optional, so it is folded
+    visible = before + like.split("</details>")[1].split("<details")[0]  # what shows before anything is opened
     for shown in ("Choose a video", "Paste a link", "Who is it for?", "What do you want?", "Tap and talk", "Make clips</button>"):
         assert shown in visible, shown
     for folded in ("Creator", "How many different clips?", "Caption, only", 'name="seconds"', 'name="review"'):

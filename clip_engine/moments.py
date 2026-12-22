@@ -239,7 +239,8 @@ def snap_to_cuts(clip: dict, cuts: list[float], min_sec: float, max_sec: float, 
     return clip
 
 
-def talking_spans(words: list[dict], start: float, end: float, loud: list[float] | None = None) -> list[tuple[float, float]]:
+def talking_spans(words: list[dict], start: float, end: float, loud: list[float] | None = None,
+                  longest: float = MAX_PAUSE_SEC) -> list[tuple[float, float]]:
     """The parts of a talking clip to keep once long quiet pauses are cut out ([(start, end)] when there are none).
     A pause that isn't quiet (a laugh, a crash) stays: something is happening there."""
     inside = [w for w in words if w["start"] >= start - 0.1 and w["end"] <= end + 0.3]
@@ -249,7 +250,7 @@ def talking_spans(words: list[dict], start: float, end: float, loud: list[float]
     spans, at = [], start
     for a, b in zip(inside, inside[1:]):
         quiet = bool(voice) and _mean(loud, a["end"] + BIN_SEC / 2, b["start"]) < 0.4 * voice
-        if b["start"] - a["end"] > MAX_PAUSE_SEC and quiet:
+        if b["start"] - a["end"] > longest and quiet:
             spans.append((at, a["end"] + KEEP_PAUSE_SEC))
             at = b["start"] - KEEP_PAUSE_SEC
     return [*spans, (at, end)]

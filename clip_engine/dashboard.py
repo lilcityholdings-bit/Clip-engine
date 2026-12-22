@@ -44,7 +44,7 @@ from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import campaigns, db, manual, pipeline, policy, strategy, youtube
+from . import campaigns, db, example, manual, pipeline, policy, strategy, youtube
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -301,7 +301,7 @@ document.querySelectorAll('#own-video select[name=campaign]').forEach(function (
 function sendLink(form, btn, link) {
   const body = new URLSearchParams({campaign: form.campaign.value, url: link, creator: form.creator.value,
                                     title: form.title.value, count: form.count.value, notes: form.notes.value,
-                                    caption: form.caption.value, seconds: form.seconds.value});
+                                    caption: form.caption.value, seconds: form.seconds.value, example: form.example.value});
   if (form.review.checked) { body.set('review', 'on'); }
   const status = form.querySelector('.status');
   btn.disabled = true; status.textContent = 'Adding the link...';
@@ -338,23 +338,56 @@ function showFiles(form) {
 function showLink(form) {
   const link = form.url.value.trim(), box = form.querySelector('.linknote');
   form.url.style.display = '';
-  box.textContent = /tiktok\.com|instagram\.com|facebook\.com|fb\.watch/i.test(link)
+  box.textContent = /tiktok\\.com|instagram\\.com|facebook\\.com|fb\\.watch/i.test(link)
     ? 'This link can\u2019t be used: its video has a watermark. Choose the video file instead.'
-    : /youtube\.com|youtu\.be/i.test(link) ? 'YouTube often blocks this. If it doesn\u2019t work, choose the video file instead.' : '';
+    : /youtube\\.com|youtu\\.be/i.test(link) ? 'YouTube often blocks this. If it doesn\u2019t work, choose the video file instead.' : '';
 }
 function pasteVideo(form) {
   form.url.style.display = '';
   if (!(navigator.clipboard && navigator.clipboard.readText)) { form.url.focus(); return; }
   navigator.clipboard.readText().then(function (t) {
-    const m = (t || '').match(/https?:\/\/\S+/);
+    const m = (t || '').match(/https?:\\/\\/\\S+/);
     if (m) { form.url.value = m[0]; showLink(form); }
     else { form.querySelector('.linknote').textContent = 'Copy the video\u2019s link first, then tap Paste a link again.'; }
   }).catch(function () { form.url.focus(); });
 }
+// An example clip: sent on its own as soon as it is picked, so a link that doesn't open is known straight away.
+let exampling = Promise.resolve(true);
+function setExample(form, request) {
+  const note = form.querySelector('.examplenote');
+  form.example.value = ''; note.className = 'examplenote muted'; note.textContent = 'Opening your example...'; window.uploading = true;
+  exampling = request.then(r => r.json().then(got => { if (!r.ok) { throw new Error(got.message); } form.example.value = got.example;
+      note.className = 'examplenote good'; note.textContent = '\\u2713 Example ready. Your clips will have a style like it.'; return true; }))
+    .catch(err => { note.className = 'examplenote bad'; note.textContent = err instanceof TypeError || err instanceof SyntaxError ? 'The example did not arrive. Try again.' : err.message; return false; })
+    .then(ok => { window.uploading = false; return ok; });
+}
+function exampleFile(input) {
+  const file = input.files[0];
+  if (file) { setExample(input.form, fetch('/example/upload?' + new URLSearchParams({name: file.name}), {method: 'POST', body: file})); }
+}
+function exampleLink(form) {
+  const link = form.examplelink.value.trim();
+  if (/^https?:\\/\\/\\S+$/.test(link)) { setExample(form, fetch('/example/link', {method: 'POST', body: new URLSearchParams({url: link})})); }
+}
+function pasteExample(form) {
+  const box = form.examplelink; box.style.display = '';
+  if (!(navigator.clipboard && navigator.clipboard.readText)) { box.focus(); return; }
+  navigator.clipboard.readText().then(t => { const m = (t || '').match(/https?:\\/\\/\\S+/);
+    if (m) { box.value = m[0]; exampleLink(form); } else { form.querySelector('.examplenote').textContent = 'Copy the example\\u2019s link first, then tap here again.'; }
+  }).catch(() => box.focus());
+}
+function sameExample(form, on) {
+  form.example.value = on ? 'last' : ''; form.querySelector('.examplenote').textContent = '';
+}
 function sendVideo(form, btn) {
   if (window.listening) { window.listening.stop(); }
   btn.disabled = true;
-  understand(form).then(function () { btn.disabled = false; submitVideo(form, btn); });
+  understand(form).then(() => exampling).then(function (ok) {
+    btn.disabled = false;
+    if (ok) { submitVideo(form, btn); return; }
+    exampling = Promise.resolve(true);
+    form.querySelector('.status').textContent = 'The example didn\\u2019t work. Try another one, or tap Make clips again to go on without it.';
+  });
   return false;
 }
 function submitVideo(form, btn) {
@@ -372,7 +405,7 @@ function submitVideo(form, btn) {
   const next = () => {
     const file = files[i];
     const q = new URLSearchParams({campaign: form.campaign.value, creator: form.creator.value,
-                                   title: form.title.value, length: '', count: form.count.value, notes: form.notes.value, caption: form.caption.value, seconds: form.seconds.value, review: form.review.checked ? '1' : '', name: file.name,
+                                   title: form.title.value, length: '', count: form.count.value, notes: form.notes.value, caption: form.caption.value, seconds: form.seconds.value, example: form.example.value, review: form.review.checked ? '1' : '', name: file.name,
                                    batch: combine ? batch : '', last: i === files.length - 1 ? '1' : ''});
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/manual-video/upload?' + q.toString());
@@ -744,7 +777,19 @@ def _own_video(conn, settings: Settings) -> str:
     several = ('<div class="checks several" style="display:none;margin-top:10px">'
                '<b>You picked several files:</b><br>'
                '<label><input type="radio" name="mode" value="combine" checked> Mix them into new videos</label><br>'
-               '<label><input type="radio" name="mode" value="each"> Clip each video by itself</label></div>')
+               '<label><input type="radio" name="mode" value="each"> Clip each video by itself</label><br>'
+               '<span class="muted">An example is only used when each video is clipped by itself.</span></div>')
+    look = example.last_look(conn)
+    again = (f'<label style="margin-top:10px"><input type="checkbox" onchange="sameExample(this.form, this.checked)"> Same style as last '
+             f'time <small>({e(look["summary"])})</small></label>' if look else "")
+    like = ('<details id="like" style="margin-top:12px"><summary>Make it look like another clip (optional)</summary>'
+            '<input type="hidden" name="example"><input type="file" id="example-file" class="hide-file" onchange="exampleFile(this)">'
+            '<div class="pick" style="margin-top:8px"><label for="example-file"><b>&#127916;</b>Choose example</label>'
+            '<button type="button" onclick="pasteExample(this.form)"><b>&#128279;</b>Paste its link</button></div>'
+            '<input type="url" name="examplelink" placeholder="Paste the example\'s link here" inputmode="url" '
+            'onchange="exampleLink(this.form)" style="margin-top:8px;display:none">'
+            '<div class="examplenote muted" role="status" style="margin-top:6px">I copy its style only: the words on screen, '
+            'colors, speed and length. Never its video or music.</div>' + again + '</details>')
     return (
         '<section id="own-video"><h2 style="font-size:17px;color:var(--text)">Make clips from a video</h2>' + queue_html +
         '<form onsubmit="return sendVideo(this, this.querySelector(\'button[type=submit]\'))">'
@@ -758,7 +803,7 @@ def _own_video(conn, settings: Settings) -> str:
         '<textarea name="notes" rows="3" maxlength="600" onchange="understand(this.form)" '
         'placeholder="Make 3 clips, 20 seconds each. Use the funny parts."></textarea>' + TALK +
         '<div class="heard" role="status" style="margin-top:8px"></div>'
-        '<div class="muted status" style="margin:6px 0"></div>'
+        + like + '<div class="muted status" style="margin:6px 0"></div>'
         f'<button class="primary" type="submit" {BIG}>Make clips</button>'
         '<details style="margin-top:14px"><summary>More choices</summary>'
         + count + seconds + caption + names + review + '</details></form>'
@@ -999,7 +1044,7 @@ def _posting_tools(c: dict, camp) -> str:
     for p in ready:
         name = PLATFORM_NAMES.get(p["platform"], p["platform"])
         out.append(
-            f'<div class="card"><b>Post it on {e(name)}</b>{_link_step(p, f"/clip/{c['id']}")}'
+            f'<div class="card"><b>Post it on {e(name)}</b>{_link_step(p, "/clip/" + str(c["id"]))}'
             f'<details style="margin-top:8px"><summary>How to post on {e(name)}</summary>'
             f'<p class="muted">{e(app_tip(p["platform"], camp))}</p></details></div>')
     for p in queued:
@@ -1629,6 +1674,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 return self._send(403, b"forbidden", "text/plain")
             if self.path.startswith("/campaigns/"):
                 return self._campaign_action()
+            if self.path.startswith("/example/"):
+                return self._take_example()
             if self.path.startswith("/manual-video/upload"):
                 return self._upload_video()
             conn = db.connect(settings.db_path)
@@ -1777,8 +1824,27 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                               "notes": manual.clean_notes(form.get("notes", "")),
                               "seconds": manual.clean_seconds(form.get("seconds", "")),
                               "caption": manual.clean_captions(form.get("caption", "")),
-                              "review": form.get("review") == "on"})
+                              "review": form.get("review") == "on",
+                              **example.for_item(conn, settings.data_dir, form.get("example", ""))})
             return self._redirect("/?" + urlencode({"notice": start_now(conn, settings, "Video added.")}))
+
+        def _take_example(self) -> None:
+            """A clip whose style to copy, as a file (the raw body) or a link. Replies with its id for the form."""
+            code, reply = 200, {}
+            try:
+                if self.path.startswith("/example/upload"):
+                    name = parse_qs(urlsplit(self.path).query).get("name", [""])[0]
+                    length = int(self.headers.get("Content-Length") or 0)
+                    reply["example"] = example.from_file(self.rfile, length, name, settings.data_dir)
+                else:
+                    reply["example"] = example.from_link(self._form().get("url", [""])[0], settings.data_dir)
+            except manual.UploadError as exc:
+                code, reply = 400, {"message": str(exc)}
+            except Exception:
+                log.exception("example failed")
+                code, reply = 500, {"message": "The example did not arrive. Try again."}
+            self._send(code, json.dumps(reply).encode(), "application/json")
+            self.close_connection = code != 200  # leftover body bytes must not be read as a new request
 
         def _upload_video(self) -> None:
             """The video arrives as the raw request body, so a big file streams to disk, not memory."""
@@ -1817,7 +1883,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                                 "notes": manual.clean_notes(query.get("notes", "")),
                                 "seconds": manual.clean_seconds(query.get("seconds", "")),
                                 "caption": manual.clean_captions(query.get("caption", "")),
-                                "review": query.get("review") == "1"})
+                                "review": query.get("review") == "1",
+                                **example.for_item(conn, settings.data_dir, query.get("example", ""))})
                             queued = manual.queue(conn)[-1]
                             if queued["kind"] == "file":  # a single video is cut into clips, not combined
                                 clips = queued["count"]
@@ -1837,7 +1904,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                                   "notes": manual.clean_notes(query.get("notes", "")),
                                   "seconds": manual.clean_seconds(query.get("seconds", "")),
                                   "caption": manual.clean_captions(query.get("caption", "")),
-                                  "review": query.get("review") == "1"})
+                                  "review": query.get("review") == "1",
+                                  **example.for_item(conn, settings.data_dir, query.get("example", ""))})
                 message = start_now(conn, settings, "Video uploaded.")
             finally:
                 conn.close()

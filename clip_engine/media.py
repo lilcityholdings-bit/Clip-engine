@@ -50,21 +50,40 @@ def transcribe(video: Path, model_size: str,
     for index, (w_start, w_end) in enumerate(windows):
         _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{w_start:.2f}", "-i", str(video), "-t", f"{w_end - w_start:.2f}",
               "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", str(audio)])
-        samples = _read_wav(audio)
-        raw_segments, _ = model.transcribe(str(audio), word_timestamps=True, vad_filter=True)
+        samples = _read_wav(audio)  # handed over as numbers: opening the file itself breaks with some PyAV versions
+        raw_segments, _ = model.transcribe(samples.astype(np.float32) / 32768.0, word_timestamps=True, vad_filter=True)
+        heard = []
         for seg in raw_segments:
             # Over music or noise Whisper invents words. Its own confidence numbers flag those segments.
             if getattr(seg, "no_speech_prob", 0.0) > 0.6 and getattr(seg, "avg_logprob", 0.0) < -1.0:
                 continue
-            chunk = samples[int(seg.start * 16000):int(seg.end * 16000)]
-            rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2))) if len(chunk) else 0.0
-            segments.append({"start": float(seg.start + w_start), "end": float(seg.end + w_start), "text": seg.text,
-                             "window": index, "rms": rms})
             for w in seg.words or []:
-                words.append({"start": float(w.start + w_start), "end": float(w.end + w_start), "word": w.word})
+                if heard and w.word and not w.word.startswith(" ") and w.start - heard[-1]["end"] < 0.3:
+                    heard[-1] = {**heard[-1], "end": float(w.end), "word": heard[-1]["word"] + w.word}  # "$10" + ",000"
+                else:
+                    heard.append({"start": float(w.start), "end": float(w.end), "word": w.word})
+        for line in sentences(heard):
+            chunk = samples[int(line["start"] * 16000):int(line["end"] * 16000)]
+            rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2))) if len(chunk) else 0.0
+            segments.append({"start": line["start"] + w_start, "end": line["end"] + w_start, "text": line["text"],
+                             "window": index, "rms": rms})
+        words += [{**w, "start": w["start"] + w_start, "end": w["end"] + w_start} for w in heard]
         audio.unlink(missing_ok=True)
     add_energy(segments)
     return segments, words
+
+
+def sentences(words: list[dict], pause: float = 0.7, longest: float = 12.0) -> list[dict]:
+    """The words as lines that end where a sentence or a pause does. Whisper's own lines break anywhere ("a full tank of /
+    gas. Anyway"), which hides from Claude where a clip can start and stop."""
+    lines, line = [], []
+    for i, w in enumerate(words):
+        line.append(w)
+        after = words[i + 1]["start"] - w["end"] if i + 1 < len(words) else pause
+        if w["word"].rstrip(" \"'").endswith((".", "?", "!")) or after >= pause or w["end"] - line[0]["start"] >= longest:
+            lines.append({"start": line[0]["start"], "end": w["end"], "text": "".join(x["word"] for x in line)})
+            line = []
+    return lines
 
 
 def _read_wav(path: Path):
@@ -87,6 +106,11 @@ def add_energy(segments: list[dict]) -> None:
 # ASS colours are &HAABBGGRR.
 WHITE, YELLOW, BLACK, SHADOW = "&H00FFFFFF", "&H0000E6FF", "&H00000000", "&H64000000"
 HOOK_SECONDS = 3.0
+COLOURS = {"white": WHITE, "yellow": YELLOW, "black": BLACK, "green": "&H0060E060", "red": "&H003C3CF0",
+           "blue": "&H00FFB040", "pink": "&H00B469FF", "orange": "&H00289BFF"}
+SIZES = {"small": 64, "medium": 84, "large": 108}
+GRADES = {"vivid": "eq=saturation=1.35:contrast=1.06", "black and white": "hue=s=0",
+          "warm": "colorbalance=rm=0.07:bm=-0.07", "dark": "eq=brightness=-0.06:contrast=1.1"}
 
 
 def _ass_time(t: float) -> str:
@@ -101,18 +125,36 @@ def _clean(text: str) -> str:
 
 
 def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: str = "",
-                 center: bool = False) -> str:
+                 center: bool = False, look: dict | None = None) -> str:
     """Burned-in captions.
 
     Shorts: 3-word chunks in the lower third with the spoken word highlighted, plus
     an optional hook line at the top for the first few seconds. Long clips: plain
-    8-word lines at the bottom.
+    8-word lines at the bottom. `look` is an example's style (see example.py) and changes the Shorts' text only.
     """
     short = fmt == "short"
     res, size, margin, per_chunk = ((1080, 1920), 84, 520, 3) if short else ((1920, 1080), 54, 60, 8)
     # In the two-person layout, captions sit on the seam between the speakers.
     align = 5 if (short and center) else 2
     margin = 0 if align == 5 else margin
+    base, bright, capitals = WHITE, YELLOW, True
+    boxed, hook_ink, hook_back = 3, BLACK, WHITE
+    if short and look:
+        size, per_chunk, capitals = SIZES[look["caption_size"]], look["words_at_once"], look["capitals"]
+        base, bright = COLOURS[look["caption_color"]], COLOURS[look["highlight_color"]]
+        if per_chunk == 1:
+            bright = base  # one word at a time is always "the word being spoken": show it in the example's main color
+        if align != 5:
+            align, margin = {"top": (8, 480), "middle": (5, 0), "bottom": (2, 520)}[look["caption_place"]]
+        if look["captions"] == "none":
+            words = []
+        if look["hook"] == "none":
+            hook = ""
+        elif look["hook"] == "black box":
+            hook_ink, hook_back = WHITE, BLACK
+        elif look["hook"] == "plain":
+            boxed, hook_ink, hook_back = 1, WHITE, BLACK
+    edge = WHITE if base == BLACK else BLACK
     # Keep text away from the screen edges and the buttons down the right side of TikTok/Reels.
     side = 110 if short else 60
     header = (
@@ -121,8 +163,8 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
-        f"Style: Default,DejaVu Sans,{size},{WHITE},{BLACK},{SHADOW},1,1,5,0,{align},{side},{side},{margin}\n"
-        f"Style: Hook,DejaVu Sans,{int(size * 0.9)},{BLACK},{WHITE},{SHADOW},1,3,18,0,8,{side},{side},260\n\n"
+        f"Style: Default,DejaVu Sans,{size},{base},{edge},{SHADOW},1,1,5,0,{align},{side},{side},{margin}\n"
+        f"Style: Hook,DejaVu Sans,{75 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},1,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},260\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Text\n"
     )
     clip_words = [w for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05]
@@ -131,7 +173,7 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(min(HOOK_SECONDS, end - start))},Hook,{_clean(hook)}")
     for i in range(0, len(clip_words), per_chunk):
         chunk = clip_words[i:i + per_chunk]
-        texts = [_clean(w["word"]).upper() if short else _clean(w["word"]) for w in chunk]
+        texts = [_clean(w["word"]).upper() if short and capitals else _clean(w["word"]) for w in chunk]
         if not short:
             lines.append(f"Dialogue: 0,{_ass_time(chunk[0]['start'] - start)},"
                          f"{_ass_time(chunk[-1]['end'] - start)},Default,{' '.join(texts)}")
@@ -143,7 +185,7 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
                 until = chunk[j + 1]["start"]
             else:  # hold the last word through short pauses so captions don't flicker off
                 until = min(next_start, w["end"] + 0.6) if next_start is not None else w["end"]
-            text = " ".join(f"{{\\c{YELLOW}&}}{t}{{\\c{WHITE}&}}" if k == j else t for k, t in enumerate(texts))
+            text = " ".join(f"{{\\c{bright}&}}{t}{{\\c{base}&}}" if k == j else t for k, t in enumerate(texts))
             lines.append(f"Dialogue: 0,{_ass_time(w['start'] - start)},{_ass_time(until - start)},Default,{text}")
     return header + "\n".join(lines) + "\n"
 
@@ -253,7 +295,7 @@ def has_audio(video: Path) -> bool:
 
 
 def render(video: Path, out: Path, start: float, end: float, fmt: str, captions: str,
-           frame: layout.Layout | None = None, music: Path | None = None) -> Path:
+           frame: layout.Layout | None = None, music: Path | None = None, grade: str = "") -> Path:
     """Cut [start, end] and format it.
 
     Shorts are 1080x1920 using the given layout (see layout.py). Long clips are
@@ -265,6 +307,8 @@ def render(video: Path, out: Path, start: float, end: float, fmt: str, captions:
     if fmt == "short":
         width, height = _dimensions(video)
         graph = layout.filter_graph(frame or plan_layout(video, start, end), width, height, subs.name)
+        if grade in GRADES:  # colour the picture, not the words on top of it
+            graph = graph.replace(f"subtitles={subs.name}", f"{GRADES[grade]},subtitles={subs.name}")
     else:
         graph = (
             "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"

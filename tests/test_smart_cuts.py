@@ -213,3 +213,12 @@ def test_a_very_long_video_is_heard_where_it_is_loudest():
 def test_a_few_remarks_do_not_make_a_talking_video():
     assert not moments.talks_enough([{}] * 60, 600) and moments.talks_enough([{}] * 900, 600)
     assert campaigns.OWN.personal
+
+
+def test_transcript_lines_end_where_sentences_do():
+    said = "a full tank of gas. Anyway let us go"
+    words = [{"start": i * 0.5, "end": i * 0.5 + 0.4, "word": f" {w}"} for i, w in enumerate(said.split())]
+    words[-2] = {**words[-2], "end": 3.6}
+    words[-1] = {"start": 6.0, "end": 6.4, "word": " go"}
+    assert [x["text"] for x in media.sentences(words)] == [" a full tank of gas.", " Anyway let us", " go"]
+    assert media.sentences([]) == []

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # the Anthropic library takes ~45 MB; only the clip-making process needs it
     import anthropic
 
-from . import ai, campaigns, db, manual, media, moments, policy, sources, strategy, trends
+from . import ai, campaigns, db, example, manual, media, moments, policy, sources, strategy, trends
 from .config import Settings
 from .db import clips_today, posts_today
 from .layout import Layout
@@ -678,10 +678,14 @@ def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work
         return clips[:count]
 
 
-def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float], out: Path, shortest: float):
+def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float], out: Path, shortest: float,
+                    look: dict | None = None):
     """(video, start, end, words) to render: a copy with long quiet pauses cut out, or the original as it is."""
     as_is = (video, clip["start"], clip["end"], words)
-    spans = moments.talking_spans(words, clip["start"], clip["end"], loud)
+    pace = (look or {}).get("pace")
+    if pace == "slow":
+        return as_is
+    spans = moments.talking_spans(words, clip["start"], clip["end"], loud, 0.5 if pace == "fast" else moments.MAX_PAUSE_SEC)
     length = sum(b - a for a, b in spans)
     if len(spans) < 2 or length < min(shortest, 10):
         return as_is
@@ -824,6 +828,19 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         lo, hi = strategy.length_range(arms)
         if job.item and (length := manual.seconds_range(job.item.get("seconds", ""))):
             lo, hi = length  # the length you asked for, instead of one the engine is testing
+        look = None
+        if job.item and not job.whole:
+            try:
+                look = example.look_for(conn, claude, job.item, settings.data_dir, settings.whisper_model, work)
+            except Exception:
+                log.exception("could not study the example")
+                job.item.pop("example", None)
+                _note(conn, "I could not copy the style of your example, so these are in the usual style.")
+            if look:
+                arms["format"] = "short"
+                if not length:
+                    lo, hi = example.length(look)
+                _note(conn, f"Style copied from your example: {look['summary']}")
         # Go straight to the most replayed parts when YouTube has that data.
         windows = moments.windows(src.heatmap, src.duration)
         segments, words, loud = [], [], []
@@ -837,7 +854,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             segments, words = media.transcribe(video, settings.whisper_model, windows or None)
         heard = sum(b - a for a, b in windows) or min(src.duration, media.MAX_TRANSCRIBE_SEC)
         talking = moments.talks_enough(words, heard)
-        rules = _with_notes(caption_rules(campaign), notes)
+        rules = "\n\n".join(filter(None, (_with_notes(caption_rules(campaign), notes), example.rules(look))))
         extra = min(remaining + 3, 2 * remaining)  # a few spares, so the second look has something to choose from
         want = min(asked or MIN_CLIPS_PER_UPLOAD, remaining) if job.item else 0
         visual = False
@@ -942,17 +959,22 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             token = secrets.token_hex(16)
             cut, start, end, spoken = video, clip["start"], clip["end"], words
             if not visual and arms["format"] == "short":
-                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo)
+                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo, look)
             if job.whole:
                 frame = Layout("blur")
             else:
                 frame = media.plan_layout(cut, start, end) if arms["format"] == "short" else None
+            if look and look["framing"].startswith("whole"):
+                frame = Layout("blur")
+            elif look and frame and frame.kind == "blur" and look["framing"].startswith("fills"):
+                frame = Layout("track", keys=[(0.0, 0.5)])  # nobody to follow: the middle of the picture
             out = media.render(
                 cut, out_dir / f"{token}.mp4", start, end, arms["format"],
                 media.captions_ass(spoken, start, end, arms["format"], clip.get("hook_text", ""),
-                                   center=bool(frame and frame.kind == "stack")),
+                                   center=bool(frame and frame.kind == "stack"), look=look),
                 frame=frame,
                 music=library.get(arms.get("music", "none")),
+                **({"grade": look["color"]} if look else {}),
             )
             cur = conn.execute(
                 "INSERT INTO clips (source_identifier, campaign_id, start_sec, end_sec, title, description, tags,"
@@ -1109,6 +1131,8 @@ def cleanup_orphans(conn: sqlite3.Connection, settings: Settings, now: float | N
     for item in manual.queue(conn) + ([json.loads(inflight)] if inflight else []):
         for ref in ([item["ref"]] if item.get("kind") == "file" else item.get("files", [])):
             keep.add(Path(ref).resolve())
+        if item.get("example") and (waiting := example.path_for(settings.data_dir, item["example"])):
+            keep.add(waiting.resolve())
     for batch in manual._batches(conn).values():
         keep.update(Path(f).resolve() for f in batch["files"])
     keep.update(Path(r[0]).resolve() for r in conn.execute("SELECT file_path FROM clips WHERE file_path IS NOT NULL"))
@@ -1140,7 +1164,9 @@ def score(conn: sqlite3.Connection, settings: Settings, publishers: dict) -> int
     """Once a clip's posts are old enough, sum views across platforms and update the strategy."""
     cutoff = (datetime.utcnow() - timedelta(hours=settings.score_after_hours)).strftime("%Y-%m-%d %H:%M:%S")
     clips = conn.execute(
-        "SELECT id, arms, campaign_id FROM clips WHERE scored_at IS NULL"
+        "SELECT id, arms, campaign_id, (SELECT MIN(posted_at) FROM posts WHERE posts.clip_id = clips.id AND status = 'posted')"
+        " <= datetime('now', '-7 days') AS old FROM clips WHERE scored_at IS NULL"
+        " AND EXISTS (SELECT 1 FROM posts WHERE posts.clip_id = clips.id AND posted_at >= datetime('now', '-14 days'))"
         " AND NOT EXISTS (SELECT 1 FROM posts WHERE posts.clip_id = clips.id AND posts.status IN ('queued', 'review', 'ready'))"
         " AND EXISTS (SELECT 1 FROM posts WHERE posts.clip_id = clips.id AND posts.status = 'posted')"
         " AND (SELECT MIN(posted_at) FROM posts WHERE posts.clip_id = clips.id AND status = 'posted') <= ?",
@@ -1153,6 +1179,7 @@ def score(conn: sqlite3.Connection, settings: Settings, publishers: dict) -> int
     posts = conn.execute(f"SELECT id, clip_id, platform, external_id FROM posts WHERE status = 'posted'"
                          f" AND clip_id IN ({marks})", ids).fetchall()
     stats: dict[int, tuple[int, int]] = {}
+    unread: set[int] = {p["clip_id"] for p in posts if p["platform"] not in publishers}
     for platform, pub in publishers.items():
         mine = [p for p in posts if p["platform"] == platform]
         if not mine:
@@ -1161,21 +1188,28 @@ def score(conn: sqlite3.Connection, settings: Settings, publishers: dict) -> int
             got = pub.stats([p["external_id"] for p in mine])
         except Exception:
             log.exception("could not read %s stats", platform)
-            continue
+            got = {}
         for p in mine:
-            views, subs = got.get(p["external_id"], (0, 0))
+            if p["external_id"] not in got:  # not known is not the same as nobody watched
+                unread.add(p["clip_id"])
+                continue
+            views, subs = got[p["external_id"]]
             conn.execute("UPDATE posts SET views = ? WHERE id = ?", (views, p["id"]))
             total = stats.get(p["clip_id"], (0, 0))
             stats[p["clip_id"]] = (total[0] + views, total[1] + subs)
     rates = {c.id: c.rate_per_1k_views for c in campaigns.load(settings.data_dir)}
+    scored = 0
     for c in clips:
-        views, subs = stats.get(c["id"], (0, 0))
+        if c["id"] not in stats or (c["id"] in unread and not c["old"]):
+            continue  # its views can't be read (yet): learning "0 views" from that would teach the wrong lesson
+        views, subs = stats[c["id"]]
+        scored += 1
         rate = rates.get(c["campaign_id"]) if c["campaign_id"] else None
         strategy.record(conn, c["arms"], strategy.reward(views, subs, rate))
         conn.execute("UPDATE clips SET views = ?, subscribers_gained = ?, scored_at = datetime('now') WHERE id = ?",
                      (views, subs, c["id"]))
     conn.commit()
-    return len(clips)
+    return scored
 
 
 def refresh_views(conn: sqlite3.Connection, publishers: dict, days: int = 30) -> None:
@@ -1194,7 +1228,8 @@ def refresh_views(conn: sqlite3.Connection, publishers: dict, days: int = 30) ->
             log.exception("could not refresh %s views", platform)
             continue
         for p in mine:
-            conn.execute("UPDATE posts SET views = ? WHERE id = ?", (got.get(p["external_id"], (0, 0))[0], p["id"]))
+            if p["external_id"] in got:  # otherwise keep the last count that was read
+                conn.execute("UPDATE posts SET views = ? WHERE id = ?", (got[p["external_id"]][0], p["id"]))
         if hasattr(pub, "retention"):
             try:
                 kept = json.loads(db.get(conn, "retention", "{}"))

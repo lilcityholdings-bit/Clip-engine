@@ -315,3 +315,27 @@ uses one extra Claude call, and videos without talking use Claude too; both send
 Fixed at the same time: Redo of a silent video made the same clip again; a redone clip with a similar title was dropped as a
 repeat and the upload deleted; rejected clips used up the daily limit; a clip could end on a sliver of the next word; a good
 moment that ran too long was thrown away instead of trimmed.
+
+## Make it look like another clip (example clips)
+
+On the Add tab, **Make it look like another clip** takes an example: a video file or a link (optional).
+
+- `example.study` measures the example and shows Claude 12 frames of it, once. The result is a small set of settings: words on
+  screen (color, size, place, how many, capitals), headline box, framing, picture color, pace, length and the kind of moment.
+- **Only the style is used.** The example's footage, words and music never go into a clip, Claude is told not to repeat its words,
+  names or claims, and the file is deleted after it is studied. Links are opened without any login. Do not use an example to
+  imitate a brand's logo or a person's identity.
+- What wins, in order: campaign rules, what you asked for (words or a chosen length), then the example.
+- Not copied: fonts, stickers, transitions, zoom effects, sound effects and music.
+- The last styles are remembered (`example_looks`); **Same style as last time** uses the newest. Redo keeps a clip's style.
+- If a link won't open, the page says so before anything is made. It does not apply when files are mixed into one video.
+
+## Versions
+
+The live server runs **Python 3.11** (see `Dockerfile`). Run the tests with 3.11 before going live: newer Pythons accept code that
+3.11 can't start.
+
+## Views the engine can't read
+
+A post whose views can't be read is left out of what the engine learns (it used to count as 0 views) and is tried again for up to
+14 days. The last count that was read stays on screen.

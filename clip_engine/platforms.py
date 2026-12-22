@@ -161,7 +161,7 @@ class TikTokPublisher:
 
     def stats(self, ids: list[str]) -> dict[str, tuple[int, int]]:
         numeric = [i for i in ids if i.isdigit()]
-        out = {i: (0, 0) for i in ids}
+        out = {}
         for start in range(0, len(numeric), 20):
             resp = self.http.post(f"{self.API}/v2/video/query/?fields=id,view_count", timeout=30,
                                   json={"filters": {"video_ids": numeric[start:start + 20]}},
@@ -234,7 +234,6 @@ class InstagramPublisher:
                 out[media_id] = (int(values[0].get("value", 0)), 0)
             except Exception:
                 log.exception("Instagram insights failed for %s", media_id)
-                out[media_id] = (0, 0)
         return out
 
 
@@ -321,10 +320,10 @@ class ManualPublisher:
             try:
                 with _ydl({"skip_download": True}) as ydl:
                     info = ydl.extract_info(url, download=False)
-                out[url] = (int(info.get("view_count") or 0), 0)
+                if info.get("view_count") is not None:
+                    out[url] = (int(info["view_count"]), 0)
             except Exception:
                 log.warning("could not read views for %s", url)
-                out[url] = (0, 0)
         return out
 
 
