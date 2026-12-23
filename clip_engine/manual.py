@@ -75,6 +75,52 @@ def save_upload(stream, length: int, filename: str, data_dir: Path) -> Path:
     return path
 
 
+MAX_PART = 8 * CHUNK
+
+
+def save_part(stream, length: int, part_id: str, offset: int, total: int, filename: str, data_dir: Path) -> tuple[str, int]:
+    """Add one piece of a file that arrives in pieces, so a dropped connection only costs the last piece. Returns
+    (id, bytes held so far): the phone carries on from there, whatever it thought it had sent."""
+    ext = extension(filename)
+    if not 0 < total <= MAX_UPLOAD_MB * 1024 * 1024:
+        raise UploadError("The file is empty." if total <= 0 else f"That file is over {MAX_UPLOAD_MB} MB. Trim it first.")
+    if not 0 < length <= MAX_PART:
+        raise UploadError("The upload was cut off. Try again.")
+    block = stream.read(length)
+    folder = upload_dir(data_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    if part_id:
+        path = _part(part_id, data_dir)
+        if path is None:
+            return "", 0  # cleaned up meanwhile: start again
+    else:
+        if shutil.disk_usage(folder).free < total * 1.5:
+            raise UploadError("There isn't enough space for this video. Delete some old clips you don't need, then try again.")
+        part_id = secrets.token_hex(8)
+        path = folder / f"part-{part_id}{ext}"
+        path.touch()
+    size = path.stat().st_size
+    if offset == size and len(block) == length and size + length <= total:
+        with open(path, "ab") as out:
+            out.write(block)
+        size += length
+    return part_id, size
+
+
+def _part(part_id: str, data_dir: Path) -> Path | None:
+    if not re.fullmatch(r"[0-9a-f]{16}", part_id or ""):
+        return None
+    return next(iter(upload_dir(data_dir).glob(f"part-{part_id}.*")), None)
+
+
+def finish_parts(part_id: str, total: int, data_dir: Path) -> Path:
+    """The complete file, ready to be queued."""
+    path = _part(part_id, data_dir)
+    if path is None or path.stat().st_size != total:
+        raise UploadError("The video did not arrive completely. Choose it again.")
+    return path.rename(path.with_name(path.name.removeprefix("part-")))
+
+
 def clean_link(url: str) -> str:
     url = (url or "").strip()
     parts = urlsplit(url)

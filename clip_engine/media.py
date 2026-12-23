@@ -106,9 +106,12 @@ def add_energy(segments: list[dict]) -> None:
 # ASS colours are &HAABBGGRR.
 WHITE, YELLOW, BLACK, SHADOW = "&H00FFFFFF", "&H0000E6FF", "&H00000000", "&H64000000"
 HOOK_SECONDS = 3.0
+FONTS = Path(__file__).parent / "fonts"  # Montserrat ExtraBold, SIL Open Font License (see the license file beside it)
+FONT = "Montserrat ExtraBold"
+POP = "{\\fscx82\\fscy82\\t(0,90,\\fscx100\\fscy100)}"  # each new group of words lands with a small pop
 COLOURS = {"white": WHITE, "yellow": YELLOW, "black": BLACK, "green": "&H0060E060", "red": "&H003C3CF0",
            "blue": "&H00FFB040", "pink": "&H00B469FF", "orange": "&H00289BFF"}
-SIZES = {"small": 64, "medium": 84, "large": 108}
+SIZES = {"small": 64, "medium": 92, "large": 108}
 GRADES = {"vivid": "eq=saturation=1.35:contrast=1.06", "black and white": "hue=s=0",
           "warm": "colorbalance=rm=0.07:bm=-0.07", "dark": "eq=brightness=-0.06:contrast=1.1"}
 
@@ -133,7 +136,7 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
     8-word lines at the bottom. `look` is an example's style (see example.py) and changes the Shorts' text only.
     """
     short = fmt == "short"
-    res, size, margin, per_chunk = ((1080, 1920), 84, 520, 3) if short else ((1920, 1080), 54, 60, 8)
+    res, size, margin, per_chunk = ((1080, 1920), 92, 520, 3) if short else ((1920, 1080), 54, 60, 8)
     # In the two-person layout, captions sit on the seam between the speakers.
     align = 5 if (short and center) else 2
     margin = 0 if align == 5 else margin
@@ -163,14 +166,14 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
-        f"Style: Default,DejaVu Sans,{size},{base},{edge},{SHADOW},1,1,5,0,{align},{side},{side},{margin}\n"
-        f"Style: Hook,DejaVu Sans,{75 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},1,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},260\n\n"
+        f"Style: Default,{FONT},{size},{base},{edge},{SHADOW},0,1,{7 if short else 4},{3 if short else 0},{align},{side},{side},{margin}\n"
+        f"Style: Hook,{FONT},{75 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},0,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},260\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Text\n"
     )
     clip_words = [w for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05]
     lines = []
     if short and hook:
-        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(min(HOOK_SECONDS, end - start))},Hook,{_clean(hook)}")
+        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(min(HOOK_SECONDS, end - start))},Hook,{{\\fad(0,200)}}{_clean(hook)}")
     for i in range(0, len(clip_words), per_chunk):
         chunk = clip_words[i:i + per_chunk]
         texts = [_clean(w["word"]).upper() if short and capitals else _clean(w["word"]) for w in chunk]
@@ -186,7 +189,8 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
             else:  # hold the last word through short pauses so captions don't flicker off
                 until = min(next_start, w["end"] + 0.6) if next_start is not None else w["end"]
             text = " ".join(f"{{\\c{bright}&}}{t}{{\\c{base}&}}" if k == j else t for k, t in enumerate(texts))
-            lines.append(f"Dialogue: 0,{_ass_time(w['start'] - start)},{_ass_time(until - start)},Default,{text}")
+            pop = POP if j == 0 else ""
+            lines.append(f"Dialogue: 0,{_ass_time(w['start'] - start)},{_ass_time(until - start)},Default,{pop}{text}")
     return header + "\n".join(lines) + "\n"
 
 
@@ -314,6 +318,7 @@ def render(video: Path, out: Path, start: float, end: float, fmt: str, captions:
             "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
             f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,subtitles={subs.name}[v]"
         )
+    graph = graph.replace(f"subtitles={subs.name}", f"subtitles={subs.name}:fontsdir={FONTS}")
     inputs = ["-ss", f"{start:.2f}", "-i", str(video.resolve())]
     audio_maps: list[str] = []
     if has_audio(video):

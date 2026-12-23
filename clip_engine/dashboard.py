@@ -98,46 +98,57 @@ POST_STATUS_LABELS = {"review": "waiting for your approval", "ready": "ready to 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" sizes="192x192" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><title>Clip Engine</title>
 <style>
-:root {{ --bg:#f6f7f9; --card:#fff; --text:#16181d; --muted:#667085; --line:#e4e7ec; --accent:#2f6fed; --bad:#c4320a; --good:#067647; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0f1115; --card:#181b21; --text:#e6e8ec; --muted:#98a2b3; --line:#2a2f37; --accent:#6d9bff; --bad:#ff8a65; --good:#5fd39a; }} }}
-body {{ margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }}
+:root {{ --bg:#eef1f7; --card:#fff; --field:#f4f6fb; --text:#111827; --muted:#5b6478; --line:#dde2ec; --accent:#2f5fe8; --on:#fff; --tint:#e6edff;
+  --bad:#c4320a; --good:#067647; --shadow:0 1px 2px rgba(17,24,39,.05), 0 6px 18px rgba(17,24,39,.06); }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0c0f16; --card:#171b25; --field:#10141d; --text:#eceff5; --muted:#a0a9bb; --line:#2b3140; --accent:#86a8ff; --on:#0c1430; --tint:#22305a;
+  --bad:#ff8a65; --good:#5fd39a; --shadow:none; }} }}
+body {{ margin:0; font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }}
 main {{ max-width:880px; margin:0 auto; padding:16px; }}
 h1 {{ font-size:20px; margin:4px 0 12px; }} h2 {{ font-size:15px; margin:0 0 8px; color:var(--muted); font-weight:600; }}
-section {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin:12px 0; overflow-x:auto; }}
+section {{ background:var(--card); border:1px solid transparent; box-shadow:var(--shadow); border-radius:18px; padding:16px; margin:12px 0; overflow-x:auto; }}
 .row {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
 .stat {{ flex:1 1 120px; }} .stat b {{ display:block; font-size:22px; }} .stat span {{ color:var(--muted); font-size:13px; }}
 table {{ width:100%; border-collapse:collapse; font-size:14px; }} td,th {{ text-align:left; padding:6px 8px; border-top:1px solid var(--line); white-space:nowrap; }}
 th {{ color:var(--muted); font-weight:600; border-top:0; }} a {{ color:var(--accent); }}
-button {{ font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); }}
+button {{ font:inherit; font-weight:600; padding:8px 16px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--text); }}
 button, a.button {{ min-height:44px; box-sizing:border-box; }}
 input[type=file] {{ width:100%; font:inherit; }}
 input[type=file]::file-selector-button {{ font:inherit; min-height:44px; padding:8px 14px; margin-right:10px; border-radius:8px;
   border:1px solid var(--line); background:var(--card); color:var(--text); }}
-button.primary, a.button.primary {{ background:var(--accent); color:#fff; border-color:var(--accent); }}
+button.primary, a.button.primary {{ background:var(--accent); color:var(--on); border-color:var(--accent); font-weight:700; }}
 .bad {{ color:var(--bad); }} .good {{ color:var(--good); }} .muted {{ color:var(--muted); }}
 label {{ display:block; margin:10px 0 4px; font-weight:600; font-size:14px; }} label small {{ font-weight:400; color:var(--muted); }}
 input[type=text], input[type=url], input[type=date], textarea {{ width:100%; box-sizing:border-box; font:inherit; padding:9px 10px;
-  border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); }}
+  border:1px solid var(--line); border-radius:12px; background:var(--field); color:var(--text); }}
+select {{ border:1px solid var(--line); border-radius:12px; background:var(--field); color:var(--text); min-height:44px; }}
 textarea {{ min-height:70px; }} .checks label {{ display:inline-flex; gap:6px; font-weight:400; margin-right:14px; }}
 .notice {{ border-color:var(--good); }} .error {{ border-color:var(--bad); color:var(--bad); }}
 summary {{ cursor:pointer; font-weight:600; color:var(--accent); }} form.inline {{ display:inline; }}
 .card {{ padding:10px 0; border-top:1px solid var(--line); }} .card:first-of-type {{ border-top:0; }}
 video {{ width:100%; max-width:280px; aspect-ratio:9/16; object-fit:contain; border-radius:10px; background:#000; display:block; margin:8px 0; }}
 .desc {{ white-space:pre-wrap; font-size:13px; color:var(--muted); }}
-a.button {{ display:inline-block; padding:8px 14px; border-radius:8px; border:1px solid var(--line); text-decoration:none; }}
+a.button {{ display:inline-block; font-weight:600; padding:10px 16px; border-radius:12px; border:1px solid var(--line); text-decoration:none; }}
 video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.fit.small {{ height:24vh; }}
 .talk {{ width:100%; font-size:18px; padding:14px 18px; margin-top:8px; border:2px solid var(--accent); }}
 .talk[hidden] {{ display:none; }} .talk.on {{ background:var(--bad); border-color:var(--bad); color:#fff; }}
 .pick {{ display:flex; gap:8px; }} .pick > * {{ flex:1; margin:0; text-align:center; font-size:16px; font-weight:600; padding:16px 6px; cursor:pointer;
-  border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); }}
+  border:1px solid transparent; border-radius:14px; background:var(--tint); color:var(--text); }}
 .pick b {{ display:block; font-size:26px; line-height:1.3; }} .hide-file {{ position:absolute; width:1px; height:1px; opacity:0; }}
 .hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
+.pills, .ideas {{ display:flex; flex-wrap:wrap; gap:8px; }} .ideas {{ margin-bottom:8px; }}
+.pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
+.pills button[aria-pressed=true], .ideas button[aria-pressed=true] {{ background:var(--accent); border-color:var(--accent); color:var(--on); }}
+button:disabled {{ opacity:.55; }}
+progress {{ width:100%; height:10px; accent-color:var(--accent); }} progress[hidden], select[hidden] {{ display:none; }}
+h1.brand {{ display:flex; align-items:center; gap:10px; font-size:22px; font-weight:800; letter-spacing:-.02em; }}
+h1.brand img {{ width:32px; height:32px; border-radius:9px; }}
+:focus-visible {{ outline:3px solid var(--accent); outline-offset:2px; }}
 .two {{ display:flex; gap:8px; }} .two form {{ flex:1; }}
 a.clip {{ display:flex; gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--line); text-decoration:none; color:var(--text); }}
 summary + a.clip {{ border-top:0; }} a.clip span {{ flex:1; }} a.clip small {{ display:block; font-size:14px; color:var(--muted); }}
 a.clip video, a.clip u {{ width:54px; height:96px; flex:none; margin:0; border-radius:8px; background:#000; pointer-events:none; }}
 a.clip em {{ font-style:normal; font-size:22px; color:var(--muted); }}
-details.fold {{ background:var(--card); border:1px solid var(--line); border-radius:12px; margin:12px 0; padding:0 14px; overflow-x:auto; }}
+details.fold {{ background:var(--card); box-shadow:var(--shadow); border-radius:18px; margin:12px 0; padding:0 14px; overflow-x:auto; }}
 details.fold > summary {{ padding:14px 0; font-size:16px; color:var(--text); }} details.fold[open] {{ padding-bottom:14px; }}
 .tab {{ display:block; }} body.js .tab {{ display:none; }} body.js .tab.on {{ display:block; }}
 main {{ padding-bottom:84px; }}
@@ -149,7 +160,7 @@ main {{ padding-bottom:84px; }}
 #tabs i {{ position:absolute; top:4px; left:58%; background:var(--bad); color:#fff; border-radius:10px; font-style:normal;
   font-size:11px; font-weight:700; padding:0 6px; line-height:17px; }}
 </style></head><body><main>
-<h1>Clip Engine{state}</h1>
+<h1 class="brand"><img src="/icon.png" alt="">Clip Engine{state}</h1>
 {banner}
 <div class="tab on" id="tab-home">
 {next}
@@ -322,15 +333,73 @@ function understand(form) {
     if (got.url && !form.url.value) { form.url.value = got.url; showLink(form); }
     if (got.caption && !form.caption.value) form.caption.value = got.caption;
     const pick = s => s.options[s.selectedIndex] ? s.options[s.selectedIndex].text : '';
+    syncButtons(form);
     box.innerHTML = '<b class="good">&#10003; Got it.</b> ';
     box.append(form.count.value + (form.count.value === '1' ? ' clip' : ' clips')
       + (form.seconds.value ? ', ' + pick(form.seconds) : '') + (form.campaign.value ? ', for ' + pick(form.campaign) + '.' : '. Now choose who it is for.'));
   }).catch(function () { understood = ''; });  // the words still go along as instructions
 }
+// A video starts uploading the moment it is picked, in small pieces, while you say what you want. A dropped
+// connection only costs the last piece: it waits and carries on.
+const PIECE = 2 * 1024 * 1024;
+let sending = null, sendTurn = 0;
+const pause = ms => new Promise(r => setTimeout(r, ms));
+async function sendFile(file, turn, progress) {
+  let id = '', at = 0, misses = 0;
+  while (!id || at < file.size) {
+    let body, r, got;
+    try { body = await file.slice(at, at + PIECE).arrayBuffer(); }
+    catch (err) { throw new Error('Your phone could not open ' + file.name + '. If it is only in the cloud, save it to your phone first.'); }
+    if (turn !== sendTurn) { throw new Error('replaced'); }
+    try {
+      r = await fetch('/manual-video/part?' + new URLSearchParams({id: id, offset: at, total: file.size, name: file.name}), {method: 'POST', body: body});
+      got = await r.json();
+      if (r.status >= 500) { throw new TypeError('server'); }
+    } catch (err) {
+      misses += 1;
+      if (misses > 30) { throw new Error('The connection keeps dropping. Try again on Wi-Fi.'); }
+      progress(at / file.size, 'Connection lost. Waiting to carry on'); await pause(Math.min(1000 * misses, 8000)); continue;
+    }
+    if (!r.ok) { throw new Error(got.message); }
+    if (got.size > at) { misses = 0; } else if (++misses > 30) { throw new Error('The upload got stuck. Choose the video again.'); }
+    id = got.id; at = got.size; progress(at / file.size, 'Uploading');
+  }
+  return id;
+}
 function showFiles(form) {
-  const files = Array.from(form.file.files), box = form.querySelector('.picked');
-  box.textContent = files.length ? '\u2713 ' + (files.length === 1 ? files[0].name : files.length + ' files') : '';
+  const files = Array.from(form.file.files), box = form.querySelector('.picked'), bar = form.querySelector('progress');
+  const turn = ++sendTurn, name = files.length === 1 ? files[0].name : files.length + ' files';
   form.querySelector('.several').style.display = files.length > 1 ? '' : 'none';
+  box.className = 'picked'; box.textContent = ''; bar.hidden = true; sending = null; window.uploading = false;
+  if (!files.length) { return; }
+  const bad = files.find(f => !/\\.(mp4|mov|mkv|webm|m4v|jpe?g|png|webp)$/i.test(f.name));
+  if (bad) { form.file.value = ''; box.className = 'picked bad'; box.textContent = bad.name + ' is not a video. Choose another one.'; return; }
+  const all = files.reduce((n, f) => n + f.size, 0) || 1;
+  let before = 0;
+  bar.hidden = false; bar.value = 0; window.uploading = true; keepAwake();
+  sending = (async () => {
+    const ids = [];
+    for (const f of files) {
+      ids.push(await sendFile(f, turn, (part, word) => { if (turn !== sendTurn) { return; }
+        bar.value = (before + part * f.size) / all; box.textContent = word + ' ' + name + ': ' + Math.round(100 * bar.value) + '%'; }));
+      before += f.size;
+    }
+    return ids;
+  })();
+  sending.then(() => { if (turn === sendTurn) { box.className = 'picked good'; box.textContent = '\\u2713 ' + name; } },
+    err => { if (turn === sendTurn) { box.className = 'picked bad'; box.textContent = err.message; form.file.value = ''; sending = null; } })
+    .then(() => { if (turn === sendTurn) { bar.hidden = true; window.uploading = false; if (awake) { awake.release(); awake = null; } } });
+}
+// Buttons instead of a menu and typing
+function syncButtons(form) {
+  form.querySelectorAll('.pills button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === form.campaign.value));
+  form.querySelectorAll('.ideas button').forEach(b => b.setAttribute('aria-pressed', form.notes.value.includes(b.dataset.say)));
+}
+function pickFor(btn) { btn.form.campaign.value = btn.dataset.id; syncButtons(btn.form); }
+function idea(btn) {
+  const box = btn.form.notes, say = btn.dataset.say;
+  box.value = (box.value.includes(say) ? box.value.replace(say, '') : box.value + ' ' + say).replace(/ +/g, ' ').trim();
+  syncButtons(btn.form); understand(btn.form);
 }
 function showLink(form) {
   const link = form.url.value.trim(), box = form.querySelector('.linknote');
@@ -392,43 +461,30 @@ let awake = null;
 function keepAwake() { if (navigator.wakeLock) { navigator.wakeLock.request('screen').then(l => { awake = l; }).catch(() => {}); } }
 document.addEventListener('visibilitychange', () => { if (window.uploading && document.visibilityState === 'visible') keepAwake(); });
 window.addEventListener('beforeunload', e => { if (window.uploading) { e.preventDefault(); e.returnValue = ''; } });
-function submitVideo(form, btn) {
-  if (!form.campaign.value) { form.campaign.focus(); alert('Who is it for? Tap that box and choose.'); return false; }
-  const files = Array.from(form.file.files);
-  const link = form.url ? form.url.value.trim() : '';
-  if (!files.length && link) { return sendLink(form, btn, link); }
-  if (!files.length) { alert('First choose a video, or paste a link.'); return false; }
-  const bad = files.find(f => !/\\.(mp4|mov|mkv|webm|m4v|jpe?g|png|webp)$/i.test(f.name));
-  if (bad) { alert(bad.name + ' is not a video or photo this can use. Use mp4, mov, mkv, webm, m4v, jpg, png or webp.'); return false; }
-  const combine = form.mode.value === 'combine';
-  const batch = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-  const status = form.querySelector('.status');
-  let i = 0;
-  const fail = text => { if (awake) { awake.release(); awake = null; } status.textContent = text; btn.disabled = false; window.uploading = false; };
-  const next = () => {
-    const file = files[i];
-    const q = new URLSearchParams({campaign: form.campaign.value, creator: form.creator.value,
-                                   title: form.title.value, length: '', count: form.count.value, notes: form.notes.value, caption: form.caption.value, seconds: form.seconds.value, example: form.example.value, review: form.review.checked ? '1' : '', name: file.name,
-                                   batch: combine ? batch : '', last: i === files.length - 1 ? '1' : ''});
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/manual-video/upload?' + q.toString());
-    xhr.upload.onprogress = e => {
-      if (e.lengthComputable) status.textContent = 'Uploading file ' + (i + 1) + ' of ' + files.length + ': ' + Math.round(100 * e.loaded / e.total) + '%. Stay on this page.';
-    };
-    xhr.onload = () => {
-      let reply = {};
-      try { reply = JSON.parse(xhr.responseText); } catch (err) {}
-      if (xhr.status !== 200 || i + 1 === files.length) { window.uploading = false; }
-      if (xhr.status !== 200) { location.href = '/?error=' + encodeURIComponent(reply.message || 'Upload failed (' + xhr.status + ').'); return; }
-      i += 1;
-      if (i < files.length) { next(); } else { location.href = '/?notice=' + encodeURIComponent(reply.message || 'Uploaded.'); }
-    };
-    xhr.onerror = () => fail('Upload failed. Check your connection and try again.');
-    xhr.send(file);
-  };
-  btn.disabled = true; window.uploading = true; keepAwake(); status.textContent = 'Uploading. Stay on this page until it is done.';
-  next();
-  return false;
+async function submitVideo(form, btn) {
+  const status = form.querySelector('.status'), files = Array.from(form.file.files), link = form.url.value.trim();
+  if (!files.length && !link) { alert('First choose a video, or paste a link.'); return; }
+  if (!form.campaign.value) { form.querySelector('.who').scrollIntoView({block: 'center'}); alert('Who is it for? Tap a name.'); return; }
+  if (!files.length) { sendLink(form, btn, link); return; }
+  const combine = form.mode.value === 'combine', batch = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  btn.disabled = true; status.textContent = window.uploading ? 'Your clips start as soon as the upload is done. Stay on this page.' : 'Starting...';
+  try {
+    const ids = await sending;
+    let reply = {};
+    for (let i = 0; i < files.length; i++) {
+      const q = new URLSearchParams({campaign: form.campaign.value, creator: form.creator.value, title: form.title.value, length: '',
+        count: form.count.value, notes: form.notes.value, caption: form.caption.value, seconds: form.seconds.value, example: form.example.value,
+        review: form.review.checked ? '1' : '', name: files[i].name, uploaded: ids[i], total: files[i].size,
+        batch: combine && (files.length > 1 || /\\.(jpe?g|png|webp)$/i.test(files[i].name)) ? batch : '', last: i === files.length - 1 ? '1' : ''});
+      const r = await fetch('/manual-video/upload?' + q, {method: 'POST'});
+      reply = await r.json();
+      if (!r.ok) { throw new Error(reply.message); }
+    }
+    window.uploading = false;
+    location.href = '/?notice=' + encodeURIComponent(reply.message || 'Uploaded.');
+  } catch (err) {
+    btn.disabled = false; status.textContent = err instanceof TypeError ? 'No connection. Tap Make clips again.' : 'Choose the video again, then tap Make clips.';
+  }
 }
 </script>"""
 
@@ -449,6 +505,13 @@ setInterval(function () {
 
 # The "Do this next" card: one thing at a time, with big buttons. On a phone, Share hands the video straight to
 # TikTok or Instagram (no downloading), with the caption already copied.
+OPEN_JS = """<script>
+function copyAndOpen(link, page) {
+  if (navigator.clipboard) { navigator.clipboard.writeText(link).catch(function () {}); }
+  window.open(page, '_blank');
+  return false;
+}
+</script>"""
 NEXT_JS = """<script>
 var clipFile = null;
 function prepareClip(url) {
@@ -480,11 +543,6 @@ function pasteLink(formId) {
     if (m) { f.url.value = m[0]; f.submit(); }
     else { alert('First copy the post link: in the app tap Share, then Copy link. Then tap this button again.'); }
   }).catch(function () { typeLink(f); });
-  return false;
-}
-function copyAndOpen(link, page) {
-  if (navigator.clipboard) { navigator.clipboard.writeText(link).catch(function () {}); }
-  window.open(page, '_blank');
   return false;
 }
 </script>"""
@@ -625,7 +683,7 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
     camps = campaigns.by_id(campaigns.load(settings.data_dir))
 
     def card(title: str, body: str) -> str:
-        return (f'<section id="next" style="border:2px solid var(--accent)"><h2 style="font-size:17px;color:var(--text)">'
+        return (f'<section id="next" style="border:2px solid var(--accent)"><h2 style="font-size:20px;color:var(--text)">'
                 f'{title}</h2>{body}</section>')
 
     def submit(p: dict, camp, label: str) -> str:
@@ -637,7 +695,7 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
             f'<p class="muted">On the campaign page tap <b>Submit clip</b>, paste the link, tick the box, submit.</p>'
             f'<form method="post" action="/submitted/one"><input type="hidden" name="id" value="{p["id"]}">'
             f'<input type="hidden" name="back" value="/"><button {BIG}>2. I submitted it &#10003;</button></form>'
-            + NEXT_JS))
+            + OPEN_JS))
 
     waiting, ready = pipeline.awaiting_review(conn), pipeline.ready_to_post(conn)
     chosen = False  # a clip tapped in the list is shown first, whatever else is waiting
@@ -789,8 +847,16 @@ def _own_video(conn, settings: Settings) -> str:
         queue_html = ('<div class="muted" style="margin:8px 0">Waiting to be clipped: '
                       + "; ".join(e(w.get("title") or (f"{len(w['files'])} files" if w.get("kind") == "project" else w["ref"][-40:]))
                                   for w in waiting) + '</div>')
-    campaign = ('<label>Who is it for? <small><a href="#campaigns">add or remove campaigns</a></small></label>'
-                f'<select name="campaign" style="width:100%;font:inherit;padding:11px">{options}</select>')
+    few = len(live) <= 6  # a tap on a name beats opening a menu
+    pills = "".join(f'<button type="button" data-id="{e(c.id)}" aria-pressed="{"true" if len(live) == 1 else "false"}" onclick="pickFor(this)">'
+                    f'{"My own clips" if c.personal else e(c.name)}</button>' for c in live) if few else ""
+    campaign = ('<label class="who">Who is it for? <small><a href="#campaigns">add or remove</a></small></label>'
+                + (f'<div class="pills">{pills}</div>' if few else "") +
+                f'<select name="campaign" style="width:100%;font:inherit;padding:11px"{" hidden" if few else ""}>{options}</select>')
+    ideas = '<div class="ideas">' + "".join(
+        f'<button type="button" data-say="{say}" aria-pressed="false" onclick="idea(this)">{icon} {word}</button>' for icon, word, say in (
+            ("&#128514;", "Funny", "Use the funny parts."), ("&#128293;", "Action", "Use the most action."),
+            ("&#128558;", "Surprising", "Use the surprising parts."), ("&#128172;", "Best lines", "Use the best things said."))) + '</div>'
     count = ('<label>How many different clips?</label>'
              '<select name="count" style="width:100%;font:inherit;padding:9px">'
              + "".join(f'<option value="{n}"{" selected" if n == 2 else ""}>{n}</option>' for n in range(1, manual.MAX_VIDEOS + 1))
@@ -819,16 +885,17 @@ def _own_video(conn, settings: Settings) -> str:
             '<div class="examplenote muted" role="status" style="margin-top:6px">I copy its style only: the words on screen, '
             'colors, speed and length. Never its video or music.</div>' + again + '</details>')
     return (
-        '<section id="own-video"><h2 style="font-size:17px;color:var(--text)">Make clips from a video</h2>' + queue_html +
+        '<section id="own-video"><h2 style="font-size:20px;color:var(--text)">Make clips from a video</h2>' + queue_html +
         '<form onsubmit="return sendVideo(this, this.querySelector(\'button[type=submit]\'))">'
         '<input type="file" name="file" id="video-file" class="hide-file" multiple onchange="showFiles(this.form)">'
         '<div class="pick"><label for="video-file"><b>&#127909;</b>Choose a video</label>'
         '<button type="button" onclick="pasteVideo(this.form)"><b>&#128279;</b>Paste a link</button></div>'
-        '<div class="picked good" style="margin-top:6px;font-weight:600;overflow-wrap:anywhere"></div>'
+        '<div class="picked good" role="status" style="margin-top:6px;font-weight:600;overflow-wrap:anywhere"></div>'
+        '<progress max="1" value="0" hidden></progress>'
         '<input type="url" name="url" placeholder="Paste the video link here" inputmode="url" oninput="showLink(this.form)" '
         'style="margin-top:8px;display:none"><div class="linknote bad"></div>' + several + campaign +
-        '<label>What do you want? <small>(say it or type it; you can leave it empty)</small></label>'
-        '<textarea name="notes" rows="3" maxlength="1500" onchange="understand(this.form)" '
+        '<label>What do you want? <small>(or leave it empty)</small></label>' + ideas +
+        '<textarea name="notes" rows="2" maxlength="1500" oninput="syncButtons(this.form)" onchange="understand(this.form)" '
         'placeholder="Make 3 clips, 20 seconds each. Use the funny parts."></textarea>' + TALK +
         '<div class="heard" role="status" style="margin-top:8px"></div>'
         + like + '<div class="muted status" style="margin:6px 0"></div>'
@@ -927,17 +994,16 @@ def _submissions(pending: list[dict], settings: Settings, conn=None) -> str:
         camp = camps.get(p["campaign_id"])
         label, open_ = deadline_label(p, camp)
         when = f'<div class="{"good" if open_ else "bad"}"><b>{e(label)}</b></div>' if label else ""
-        page = (f'<a class="button" href="{e(camp.program_url)}" target="_blank" rel="noopener">Open campaign page</a>'
-                if camp and camp.program_url else "")
+        copy = (f'<button type="button" class="primary" {BIG} onclick="return copyAndOpen({e(json.dumps(p["url"]))}, '
+                f'{e(json.dumps(camp.program_url))})">1. Copy the link and open the campaign</button>' if camp and camp.program_url else
+                f'<input type="text" id="link-{p["id"]}" readonly value="{e(p["url"])}"><button type="button" {BIG} '
+                f'onclick="copyText(\'link-{p["id"]}\', this)">1. Copy the link</button>')
         cards.append(
             f'<div class="card"><b>{e(p["title"])}</b>'
             f'<div class="muted">{e(camp.name if camp else p["campaign_id"])} &middot; '
             f'{e(PLATFORM_NAMES.get(p["platform"], p["platform"]))}</div>{when}'
-            f'<div class="row" style="margin-top:6px"><input type="text" id="link-{p["id"]}" readonly value="{e(p["url"])}" '
-            f'style="flex:1 1 200px"><button type="button" onclick="copyText(\'link-{p["id"]}\', this)">Copy link</button></div>'
-            + (f'<div class="row" style="margin-top:6px">{page}'
-               f'<form class="inline" method="post" action="/submitted/one"><input type="hidden" name="id" value="{p["id"]}">'
-               f'<input type="hidden" name="back" value="/#links"><button class="primary">Submitted &#10003;</button></form></div>'
+            + (copy + f'<form method="post" action="/submitted/one"><input type="hidden" name="id" value="{p["id"]}">'
+               f'<input type="hidden" name="back" value="/#links"><button {BIG}>2. I submitted it &#10003;</button></form>'
                if open_ else
                '<div class="row" style="margin-top:6px">'
                + (f'<form class="inline" method="post" action="/repost" onsubmit="return confirm({_again_question(p["platform"])})">'
@@ -949,7 +1015,7 @@ def _submissions(pending: list[dict], settings: Settings, conn=None) -> str:
                  f'<input type="hidden" name="back" value="/#links"><button>Remove</button></form></div>'
                  '<div class="muted" style="font-size:13px">Remove only takes it off this list; the post stays up.</div>')
             + '</div>')
-    return "".join(cards) + COPY_JS
+    return "".join(cards) + OPEN_JS + COPY_JS
 
 
 def campaign_checklist(campaign) -> list[str]:
@@ -1192,7 +1258,7 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
         times = "".join(f'<label>{e(PLATFORM_NAMES.get(p, p))} posts at <small>(Eastern time)</small></label>'
                         + _time_box("at", first) for p in platforms if p in auto)
         decide = (
-            f'<section><h2 style="font-size:17px;color:var(--text)">Do you want to post this clip?</h2>{_why(c)}<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
+            f'<section><h2 style="font-size:20px;color:var(--text)">Do you want to post this clip?</h2>{_why(c)}<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
             f'<input type="hidden" name="choose" value="1"><input type="hidden" name="back" value="/clip/{c["id"]}">'
             f'<div class="checks"><b>Post to:</b> {_platform_checks(platforms)}</div>{times}'
             f'<div class="row" style="margin-top:8px"><button class="primary" {BIG}>&#128077; Yes, post it</button></div></form>'
@@ -1720,6 +1786,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 return self._campaign_action()
             if self.path.startswith("/example/"):
                 return self._take_example()
+            if self.path.startswith("/manual-video/part?"):
+                return self._take_part()
             if self.path.startswith("/manual-video/upload"):
                 return self._upload_video()
             conn = db.connect(settings.db_path)
@@ -1818,7 +1886,7 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 elif self.path == "/repost":
                     form = self._form()
                     try:
-                        status = pipeline.repost(conn, int(form.get("id", ["0"])[0] or 0), form.get("platform", [""])[0])
+                        pipeline.repost(conn, int(form.get("id", ["0"])[0] or 0), form.get("platform", [""])[0])
                     except ValueError as exc:
                         return self._page(error=str(exc))
                     return self._redirect(f"/clip/{int(form.get('id', ['0'])[0] or 0)}")  # its page has what you need next
@@ -1890,6 +1958,23 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
             self._send(code, json.dumps(reply).encode(), "application/json")
             self.close_connection = code != 200  # leftover body bytes must not be read as a new request
 
+        def _take_part(self) -> None:
+            """One piece of a video (the raw body). Replies with its id and how much has arrived."""
+            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            code, reply = 200, {}
+            try:
+                part_id, size = manual.save_part(
+                    self.rfile, int(self.headers.get("Content-Length") or 0), q.get("id", ""), int(q.get("offset", "0")),
+                    int(q.get("total", "0")), q.get("name", ""), settings.data_dir)
+                reply = {"id": part_id, "size": size}
+            except (manual.UploadError, ValueError) as exc:
+                code, reply = 400, {"message": str(exc) if isinstance(exc, manual.UploadError) else "Choose the video again."}
+            except Exception:
+                log.exception("a piece of a video failed")
+                code, reply = 500, {"message": "The upload failed. Try again."}
+            self._send(code, json.dumps(reply).encode(), "application/json")
+            self.close_connection = code != 200
+
         def _upload_video(self) -> None:
             """The video arrives as the raw request body, so a big file streams to disk, not memory."""
             query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
@@ -1907,7 +1992,10 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     raise manual.UploadError("Photos have to be made into a video. Choose Make one video from all of "
                                              "them.")
                 length = int(self.headers.get("Content-Length") or 0)
-                path = manual.save_upload(self.rfile, length, query.get("name", ""), settings.data_dir)
+                if query.get("uploaded"):  # it already arrived, piece by piece
+                    path = manual.finish_parts(query["uploaded"], int(query.get("total") or 0), settings.data_dir)
+                else:
+                    path = manual.save_upload(self.rfile, length, query.get("name", ""), settings.data_dir)
             except manual.UploadError as exc:
                 return reply(400, str(exc))
             except Exception:

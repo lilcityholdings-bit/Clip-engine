@@ -83,7 +83,7 @@ def test_manual_link_goes_through_yt_dlp_describe(tmp_path, monkeypatch):
 def test_dashboard_add_a_video_card_is_always_there_and_offers_my_own_clips(server, tmp_path):
     base, _ = server
     page = _get(base + "/", "s3cret").read().decode()
-    assert 'id="own-video"' in page and "My own clips (no campaign)" in page and "add or remove campaigns" in page
+    assert 'id="own-video"' in page and "My own clips (no campaign)" in page and "add or remove</a>" in page
     assert "Pod Show" not in page
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
@@ -1416,7 +1416,7 @@ def test_links_to_submit_show_the_deadline_and_can_be_marked_one_by_one(server, 
                                 (cid, title[:5])).lastrowid)
     conn.commit()
     page = _get(base + "/", "s3cret").read().decode()
-    assert "Submit by" in page and "min left" in page and "Open campaign page" in page and "Copy link" in page
+    assert "Submit by" in page and "min left" in page and "1. Copy the link and open the campaign" in page and "2. I submitted it" in page
     assert "2</b> links to submit &middot; Submit by" in page  # the to-do bar shows the deadline too
     _get(base + "/submitted/one", "s3cret", data=f"id={ids[0]}&back=/%23links".encode())
     left = [p["id"] for p in pipeline.pending_submissions(conn)]
@@ -1592,7 +1592,7 @@ def test_expired_links_offer_post_again_and_remove_instead_of_mark_submitted(ser
     conn.commit()
     links = _get(base + "/", "s3cret").read().decode().split('id="links"')[1].split("</section>")[0]
     assert "Too late to submit" in links and "Post again on TikTok" in links and ">Remove<" in links
-    assert "Submitted &#10003;" not in links and "Mark submitted" not in links
+    assert "2. I submitted it" not in links and "Mark submitted" not in links
     _get(base + "/submitted/one", "s3cret", data=f"id={late}&back=/%23links".encode())
     assert pipeline.pending_submissions(conn) == []  # removed from the list
     page = _get(base + "/repost", "s3cret", data=f"id={cid}&platform=tiktok".encode()).read().decode()

@@ -25,6 +25,7 @@ Passwords live in Google Password Manager under littlecitydigital@gmail.com, nev
 
 ## Content sources and licenses
 
+- Font on the clips: Montserrat ExtraBold, SIL Open Font License 1.1 (free for commercial use; the license travels with the app in `clip_engine/fonts/`).
 - Background music: only tracks licensed for monetized social use, stored in `/data/music`. Record each track's license source here.
 
 - Internet Archive curated collections: `prelinger`, `feature_films`, `fedflix`, `nasa`, `usgovernmentdocuments`.

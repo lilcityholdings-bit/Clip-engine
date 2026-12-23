@@ -360,3 +360,11 @@ This replaces the five-tab layout above.
 - Posting fits one screen: share, then paste the link. A link from the wrong app or site is refused with what to do instead.
 - Posted clips show their views in the list, and the most watched one is marked **Your best**.
 - `clip_engine/icon.png` (drawn for this app, no outside license) is the icon for Chrome's **Add to Home screen**.
+
+## Uploads that survive a bad connection, and the new look
+
+- A video starts uploading the moment it is picked, in 2 MB pieces (`POST /manual-video/part`), while you say what you want. A dropped
+  connection waits and carries on from the last piece. Pieces that are never finished are deleted by the daily cleanup.
+- **Who is it for?** and **What do you want?** are buttons to tap; talking and typing still work.
+- Words on the clips use Montserrat ExtraBold, shipped in `clip_engine/fonts/` with its license (SIL OFL 1.1), and each group pops in.
+- Colours, corners and shadows are set once at the top of `PAGE` in `clip_engine/dashboard.py`, for light and dark phones.

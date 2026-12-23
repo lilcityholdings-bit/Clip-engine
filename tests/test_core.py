@@ -103,11 +103,11 @@ def test_short_captions_highlight_each_word_and_show_hook():
     words = [{"start": 10 + i * 0.5, "end": 10.4 + i * 0.5, "word": f" w{i}"} for i in range(7)]
     ass = media.captions_ass(words, 10.0, 14.0, "short", hook="You won't believe")
     dialogue = [l for l in ass.splitlines() if l.startswith("Dialogue")]
-    assert dialogue[0] == "Dialogue: 1,0:00:00.00,0:00:03.00,Hook,You won't believe"
+    assert dialogue[0] == "Dialogue: 1,0:00:00.00,0:00:03.00,Hook,{\\fad(0,200)}You won't believe"
     words_events = dialogue[1:]
     assert len(words_events) == 7  # one event per spoken word
     # times are relative to the clip start; the first word is highlighted first
-    assert words_events[0].startswith("Dialogue: 0,0:00:00.00,0:00:00.50,Default,{\\c&H0000E6FF&}W0")
+    assert words_events[0].startswith("Dialogue: 0,0:00:00.00,0:00:00.50,Default," + media.POP + "{\\c&H0000E6FF&}W0")
     assert words_events[1].endswith("W0 {\\c&H0000E6FF&}W1{\\c&H00FFFFFF&} W2")
 
 

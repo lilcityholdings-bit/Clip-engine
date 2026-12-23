@@ -1,0 +1,76 @@
+"""Videos arrive in pieces, so a dropped connection never means starting over."""
+import base64
+import io
+import json
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+from urllib.parse import urlencode
+
+import pytest
+
+from clip_engine import manual, media
+from tests.test_manual import _campaign, _get, server  # noqa: F401  (server is a fixture)
+
+
+def _send(base, path, body=b"", password="s3cret"):
+    req = urllib.request.Request(base + path, data=body, method="POST")
+    req.add_header("Origin", base)
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"me:{password}".encode()).decode())
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        return exc.code, json.loads(raw) if raw.startswith(b"{") else raw
+
+
+def test_a_video_sent_in_pieces_is_queued_whole(server, tmp_path, monkeypatch):  # noqa: F811
+    base, conn = server
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    _campaign(tmp_path)
+    part = lambda body, **q: _send(base, "/manual-video/part?" + urlencode({"total": 10, "name": "a.mp4", **q}), body)  # noqa: E731
+    code, got = part(b"01234", id="", offset=0)
+    assert code == 200 and got["size"] == 5
+    assert part(b"01234", id=got["id"], offset=0)[1]["size"] == 5  # the reply got lost and it was sent again: not added twice
+    done = {"campaign": "pod", "name": "a.mp4", "uploaded": got["id"], "total": 10, "count": 1, "review": 1, "last": 1}
+    assert _send(base, "/manual-video/upload?" + urlencode(done))[0] == 400  # half a video is never queued
+    assert part(b"56789", id=got["id"], offset=5)[1]["size"] == 10
+    assert _send(base, "/manual-video/upload?" + urlencode(done))[0] == 200
+    files = list((tmp_path / "uploads").iterdir())
+    assert [f.read_bytes() for f in files] == [b"0123456789"] and not files[0].name.startswith("part-")
+
+
+def test_pieces_need_the_password_and_a_real_video(server, tmp_path):  # noqa: F811
+    base, _ = server
+    q = {"id": "", "offset": 0, "total": 3, "name": "a.mp4"}
+    assert _send(base, "/manual-video/part?" + urlencode(q), b"abc", password="no")[0] == 401
+    assert _send(base, "/manual-video/part?" + urlencode({**q, "name": "a.exe"}), b"abc")[0] == 400
+    assert _send(base, "/manual-video/part?" + urlencode({**q, "total": "x"}), b"abc")[0] == 400
+    assert not list((tmp_path / "uploads").glob("*"))
+
+
+def test_bad_piece_ids_and_sizes_are_refused(tmp_path):
+    assert manual.save_part(io.BytesIO(b"abc"), 3, "../../etc/passwd", 0, 3, "a.mp4", tmp_path) == ("", 0)
+    with pytest.raises(manual.UploadError, match="over"):
+        manual.save_part(io.BytesIO(b"abc"), 3, "", 0, manual.MAX_UPLOAD_MB * 1024 * 1024 + 1, "a.mp4", tmp_path)
+    with pytest.raises(manual.UploadError, match="completely"):
+        manual.finish_parts("0" * 16, 3, tmp_path)
+
+
+def test_tap_buttons_replace_the_menu(server, tmp_path):  # noqa: F811
+    base, _ = server
+    _campaign(tmp_path)
+    page = _get(base + "/", "s3cret").read().decode()
+    assert 'data-id="pod" aria-pressed="false"' in page and "My own clips</button>" in page and "Use the funny parts." in page
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_the_clip_font_is_the_one_that_ships_with_the_app(tmp_path):
+    ass = tmp_path / "c.ass"
+    ass.write_text(media.captions_ass([{"start": 0, "end": 1, "word": "hello"}], 0, 1, "short", hook="Look"))
+    log = subprocess.run(["ffmpeg", "-v", "verbose", "-f", "lavfi", "-i", "color=s=108x192:d=0.2", "-vf",
+                          f"subtitles=c.ass:fontsdir={media.FONTS}", "-f", "null", "-"], cwd=tmp_path, capture_output=True, text=True).stderr
+    chosen = [line for line in log.splitlines() if "fontselect" in line]
+    assert chosen and all("Montserrat-ExtraBold" in line.split("->")[1] for line in chosen), log[-1500:]

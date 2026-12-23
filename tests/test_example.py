@@ -28,8 +28,8 @@ def test_captions_follow_the_example():
     words = [{"start": 0.0, "end": 0.5, "word": "Hello"}, {"start": 0.6, "end": 1.0, "word": "you"}]
     ass = media.captions_ass(words, 0, 5, "short", "Wait", look=STUDIED)
     style = next(line for line in ass.splitlines() if line.startswith("Style: Default"))
-    assert ",108,&H0060E060," in style and ",1,1,5,0,5," in style  # large, green, in the middle
-    assert "Hello" in ass and "HELLO" not in ass and "Hello you" not in ass and media.WHITE + "&}Hello" not in ass and ",Hook,Wait" in ass
+    assert ",108,&H0060E060," in style and ",0,1,7,3,5," in style  # large, green, in the middle
+    assert "Hello" in ass and "HELLO" not in ass and "Hello you" not in ass and media.WHITE + "&}Hello" not in ass and "}Wait" in ass
     silent = media.captions_ass(words, 0, 5, "short", "Wait", look={**STUDIED, "captions": "none", "hook": "none"})
     assert "Dialogue" not in silent
     assert "HELLO" in media.captions_ass(words, 0, 5, "short", "Wait")  # the usual style is unchanged
