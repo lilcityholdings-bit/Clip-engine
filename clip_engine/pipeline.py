@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from typing import TYPE_CHECKING
 
@@ -540,6 +541,12 @@ def save_manual_post(conn: sqlite3.Connection, post_id: int, url: str) -> None:
     url = url.strip()
     if not url.startswith(("http://", "https://")):
         raise ValueError("Paste the full link to your post (starting with https://).")
+    row = conn.execute("SELECT platform FROM posts WHERE id = ?", (post_id,)).fetchone()
+    sites = {"tiktok": ("tiktok.com",), "instagram": ("instagram.com",), "youtube": ("youtube.com", "youtu.be")}
+    host = (urlsplit(url).hostname or "").lower()
+    if row and not any(host == s or host.endswith("." + s) for s in sites.get(row["platform"], (host,))):
+        app = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube"}[row["platform"]]
+        raise ValueError(f"That isn't a {app} link. Open your post in {app}, tap Share, Copy link, then try again.")
     conn.execute("UPDATE posts SET status = 'posted', url = ?, external_id = ?, posted_at = datetime('now'),"
                  " error = NULL WHERE id = ? AND status = 'ready'", (url, url, post_id))
     conn.commit()

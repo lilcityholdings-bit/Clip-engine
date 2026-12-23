@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -1237,7 +1238,7 @@ def test_your_clips_lists_every_clip_by_campaign_and_each_has_its_own_page(serve
     _clip_row(conn, tmp_path, "ring", "Clip removed", "rejected", "d" * 32)  # never listed
     page = _get(base + "/", "s3cret").read().decode()
     assert 'id="clips"' in page and "Your clips" in page and "Pod Show (2)" in page and "Ring Drone (1)" in page
-    assert all(f'class="clip" href="/clip/{i}"' in page for i in (waiting, approved, posted)) and "Clip removed" not in page.split('id="clips"')[1].split("</section>")[0]
+    assert all(re.search(rf'class="clip" href="/(clip/|\?show=){i}[#"]', page) for i in (waiting, approved, posted)) and "Clip removed" not in page.split('id="clips"')[1].split("</section>")[0]
     assert "Needs your approval" in page and "Post it on TikTok" in page
     assert "Tap Open" not in page and 'id="lists"' not in page  # no help paragraph, no second set of lists
 
@@ -1459,22 +1460,22 @@ def test_checklist_follows_the_campaign_rules_and_shows_before_posting(server, t
     assert "Before you post" in page and "Don&#x27;t add any sound or music." in page
 
 
-def test_phone_layout_has_five_tabs_with_the_everyday_things_first(server, tmp_path):
+def test_phone_layout_has_four_tabs_with_the_everyday_things_first(server, tmp_path):
     base, conn = server
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
-    order = [page.index(f'id="tab-{t}"') for t in ("home", "add", "clips", "links", "more")]
+    order = [page.index(f'id="tab-{t}"') for t in ("home", "add", "clips", "more")]
     assert order == sorted(order)
     assert page.index('id="next"') < page.index('id="tab-add"') < page.index('id="own-video"') < page.index('id="tab-clips"')
     for tab, inside in (("more", 'id="campaigns"'), ("more", 'id="settings"'), ("more", "Trending now"),
-                        ("add", 'id="own-video"'), ("links", 'id="links"')):
+                        ("add", 'id="own-video"')):
         assert page.index(inside) > page.index(f'id="tab-{tab}"'), inside
     home = page.split('id="tab-add"')[0]
     assert ">Pause<" not in home and ">Pause<" in page  # stopping everything is under More, not next to the daily buttons
     _get(base + "/pause", "s3cret", data=b"")
     assert "Resume</button>" in _get(base + "/", "s3cret").read().decode().split('id="tab-add"')[0]  # but Home says so and offers Resume
     nav = page.split('<nav id="tabs">')[1]
-    assert all(f'data-tab="{t}"' in nav for t in ("home", "add", "clips", "links", "more"))
+    assert all(f'data-tab="{t}"' in nav for t in ("home", "add", "clips", "more"))
     assert "openFor(location.hash)" in page  # a link to a section in another tab switches to it first
     assert "Recent clips" not in page  # the Clip status page already lists every clip
 

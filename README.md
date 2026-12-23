@@ -349,3 +349,14 @@ A post whose views can't be read is left out of what the engine learns (it used 
 - Clips from one video never repeat each other's footage, also after a Redo, and each of them can be redone.
 - The screen stays on during an upload and leaving the page asks first. A full disk is reported before the file is saved.
 - **Who is it for?** has no default when there is more than one choice, because the wrong campaign means the wrong #ad label.
+
+## Four tabs, one place to decide
+
+This replaces the five-tab layout above.
+
+- Tabs are **Home, Add, Clips, More**. Links waiting to be submitted sit on top of Clips when there are any, and Home asks for each.
+- Tapping a clip that needs you opens it on Home (`/?show=<clip id>`), so every clip is approved and posted the same way. Its own
+  page (**Caption, download and more**) keeps the rest.
+- Posting fits one screen: share, then paste the link. A link from the wrong app or site is refused with what to do instead.
+- Posted clips show their views in the list, and the most watched one is marked **Your best**.
+- `clip_engine/icon.png` (drawn for this app, no outside license) is the icon for Chrome's **Add to Home screen**.

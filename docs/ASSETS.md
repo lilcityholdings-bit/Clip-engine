@@ -38,3 +38,5 @@ Passwords live in Google Password Manager under littlecitydigital@gmail.com, nev
 | 2026-10-21 | Railway disclosed that an unauthorized party may have read environment variables stored on its platform (status.railway.com, security notice of Oct 21). Builds were paused and all Railway API tokens invalidated. | Treated every secret stored in Railway as exposed: Google OAuth client secret, dashboard password and the saved YouTube login. Procedure in `SECURITY.md`. Record the completion date of each rotation below. |
 
 Rotation log (fill in the date when done): Railway password + 2FA: ____ · GitHub reconnected: ____ · Google client secret: ____ · Dashboard password: ____ · YouTube login cancelled and reconnected: ____
+
+Owner update, 2026-12-23: the owner confirmed the app password and keys were changed after the October 21 notice (exact dates not given).

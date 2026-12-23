@@ -68,7 +68,7 @@ def _arm_label(dimension: str, arm: str) -> str:
     return arm.replace("_", " ")
 
 PRIVACY = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport"
-content="width=device-width, initial-scale=1"><title>Clip Engine privacy policy</title>
+content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" sizes="192x192" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><title>Clip Engine privacy policy</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px}</style></head><body>
 <h1>Clip Engine privacy policy</h1>
 <p>Clip Engine is a private tool that its owner uses to publish short video clips to the owner's own YouTube channel.
@@ -96,7 +96,7 @@ POST_STATUS_LABELS = {"review": "waiting for your approval", "ready": "ready to 
                       "skipped": "skipped", "failed": "failed"}
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Clip Engine</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" sizes="192x192" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><title>Clip Engine</title>
 <style>
 :root {{ --bg:#f6f7f9; --card:#fff; --text:#16181d; --muted:#667085; --line:#e4e7ec; --accent:#2f6fed; --bad:#c4320a; --good:#067647; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg:#0f1115; --card:#181b21; --text:#e6e8ec; --muted:#98a2b3; --line:#2a2f37; --accent:#6d9bff; --bad:#ff8a65; --good:#5fd39a; }} }}
@@ -125,7 +125,7 @@ summary {{ cursor:pointer; font-weight:600; color:var(--accent); }} form.inline 
 video {{ width:100%; max-width:280px; aspect-ratio:9/16; object-fit:contain; border-radius:10px; background:#000; display:block; margin:8px 0; }}
 .desc {{ white-space:pre-wrap; font-size:13px; color:var(--muted); }}
 a.button {{ display:inline-block; padding:8px 14px; border-radius:8px; border:1px solid var(--line); text-decoration:none; }}
-video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }}
+video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.fit.small {{ height:24vh; }}
 .talk {{ width:100%; font-size:18px; padding:14px 18px; margin-top:8px; border:2px solid var(--accent); }}
 .talk[hidden] {{ display:none; }} .talk.on {{ background:var(--bad); border-color:var(--bad); color:#fff; }}
 .pick {{ display:flex; gap:8px; }} .pick > * {{ flex:1; margin:0; text-align:center; font-size:16px; font-weight:600; padding:16px 6px; cursor:pointer;
@@ -149,7 +149,7 @@ main {{ padding-bottom:84px; }}
 #tabs i {{ position:absolute; top:4px; left:58%; background:var(--bad); color:#fff; border-radius:10px; font-style:normal;
   font-size:11px; font-weight:700; padding:0 6px; line-height:17px; }}
 </style></head><body><main>
-<h1>Clip Engine <span class="{state_class}">&middot; {state}</span></h1>
+<h1>Clip Engine{state}</h1>
 {banner}
 <div class="tab on" id="tab-home">
 {next}
@@ -161,10 +161,8 @@ main {{ padding-bottom:84px; }}
 {own_video}
 </div>
 <div class="tab" id="tab-clips">
+{pending}
 {library}
-</div>
-<div class="tab" id="tab-links">
-<section id="links"><h2>Links to submit</h2>{pending}</section>
 </div>
 <div class="tab" id="tab-more">
 <details class="fold" id="campaigns"{campaigns_open}><summary>Campaigns</summary>{campaigns}{campaign_form}</details>
@@ -186,7 +184,6 @@ main {{ padding-bottom:84px; }}
 <a href="#tab-home" data-tab="home"><b>&#127968;</b>Home</a>
 <a href="#tab-add" data-tab="add"><b>&#10133;</b>Add</a>
 <a href="#tab-clips" data-tab="clips"><b>&#127916;</b>Clips{nav_clips}</a>
-<a href="#tab-links" data-tab="links"><b>&#128279;</b>Links{nav_links}</a>
 <a href="#tab-more" data-tab="more"><b>&#9776;</b>More</a>
 </nav>
 <script>
@@ -233,7 +230,7 @@ _CSS = PAGE.split("<style>", 1)[1].split("</style>", 1)[0].replace("{{", "{").re
 
 
 CLIP_PAGE = ("""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><style>"""
+<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" sizes="192x192" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><title>{title}</title><style>"""
              + PAGE.split("<style>", 1)[1].split("</style>", 1)[0].replace("{{", "{").replace("}}", "}")
              + "</style></head><body><main>{body}</main></body></html>")
 
@@ -513,6 +510,7 @@ function saveClip(url, name) {
 }
 </script>"""
 
+ICON = (Path(__file__).parent / "icon.png").read_bytes()  # for Add to Home screen
 BIG = 'style="font-size:18px;padding:14px 18px;width:100%;margin-top:8px"'
 
 
@@ -602,6 +600,10 @@ def _why(c: dict) -> str:
     return f'<br><span class="muted">&#128161; {html.escape(c["why"])}</span>' if c.get("why") else ""
 
 
+def _details_link(clip_id: int) -> str:
+    return f'<p style="margin:12px 0 0"><a href="/clip/{clip_id}">Caption, download and more</a></p>'
+
+
 def _link_step(p: dict, back: str) -> str:
     """Step 2 of posting by hand: hand over the post's link (one tap from the clipboard, or typed), or skip the app."""
     name = html.escape(PLATFORM_NAMES.get(p["platform"], p["platform"]))
@@ -610,14 +612,15 @@ def _link_step(p: dict, back: str) -> str:
     return (f'<form id="{form}" method="post" action="/manual/save">{keep}'
             f'<button type="button" {BIG} onclick="return pasteLink(\'{form}\')">2. Paste my {name} link</button>'
             f'<p class="muted">After posting: in {name} tap <b>Share</b>, <b>Copy link</b>, then come back and tap this.</p>'
-            f'<details><summary>Type the link instead</summary><div class="row" style="margin-top:8px">'
+            f'<details><summary>Something else</summary><label>Type the link</label><div class="row">'
             f'<input type="url" name="url" required placeholder="Paste your {name} post link" style="flex:1 1 200px">'
-            f'<button>Save link</button></div></details></form>'
-            f'<form class="skip" method="post" action="/manual/skip">{keep}<button>Not posting on {name}</button></form>')
+            f'<button>Save link</button></div><button style="margin-top:12px" formnovalidate formaction="/manual/skip">Not posting on '
+            f'{name}</button></details></form>')
 
 
-def _next_task(conn, settings: Settings, pick: int = 0) -> str:
-    """The single next thing to do, with big buttons. `pick` is which waiting clip to show (0 is the first)."""
+def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
+    """The single next thing to do, with big buttons. `pick` is which waiting clip to show (0 is the first); `show`
+    is the id of a clip tapped in the list."""
     e = html.escape
     camps = campaigns.by_id(campaigns.load(settings.data_dir))
 
@@ -625,23 +628,33 @@ def _next_task(conn, settings: Settings, pick: int = 0) -> str:
         return (f'<section id="next" style="border:2px solid var(--accent)"><h2 style="font-size:17px;color:var(--text)">'
                 f'{title}</h2>{body}</section>')
 
+    def submit(p: dict, camp, label: str) -> str:
+        name = PLATFORM_NAMES.get(p["platform"], p["platform"])
+        return card(f"Submit your {e(name)} link now", (
+            (f'<p class="good"><b>{e(label)}</b></p>' if label else "") +
+            f'<button class="primary" {BIG} onclick="return copyAndOpen({e(json.dumps(p["url"]))}, '
+            f'{e(json.dumps(camp.program_url))})">1. Copy the link and open the campaign</button>'
+            f'<p class="muted">On the campaign page tap <b>Submit clip</b>, paste the link, tick the box, submit.</p>'
+            f'<form method="post" action="/submitted/one"><input type="hidden" name="id" value="{p["id"]}">'
+            f'<input type="hidden" name="back" value="/"><button {BIG}>2. I submitted it &#10003;</button></form>'
+            + NEXT_JS))
+
+    waiting, ready = pipeline.awaiting_review(conn), pipeline.ready_to_post(conn)
+    chosen = False  # a clip tapped in the list is shown first, whatever else is waiting
+    for clips in (waiting, ready):
+        at = next((i for i, c in enumerate(clips) if c["id"] == show), None)
+        if at is not None:
+            pick, chosen = at, True
+            waiting, ready = (waiting, []) if clips is waiting else ([], ready)
+
     # 1. A link that must be submitted soon
-    for p in pipeline.pending_submissions(conn):
-        camp = camps.get(p["campaign_id"])
-        label, open_ = deadline_label(p, camp)
-        if label and open_ and camp:
-            name = PLATFORM_NAMES.get(p["platform"], p["platform"])
-            return card(f"Submit your {e(name)} link now", (
-                f'<p class="good"><b>{e(label)}</b></p>'
-                f'<button class="primary" {BIG} onclick="return copyAndOpen({e(json.dumps(p["url"]))}, '
-                f'{e(json.dumps(camp.program_url))})">1. Copy the link and open the campaign</button>'
-                f'<p class="muted">On the campaign page tap <b>Submit clip</b>, paste the link, tick the box, submit.</p>'
-                f'<form method="post" action="/submitted/one"><input type="hidden" name="id" value="{p["id"]}">'
-                f'<input type="hidden" name="back" value="/"><button {BIG}>2. I submitted it &#10003;</button></form>'
-                + NEXT_JS))
+    links = [(p, camps.get(p["campaign_id"])) for p in pipeline.pending_submissions(conn)]
+    links = [(p, camp, *deadline_label(p, camp)) for p, camp in links if camp and camp.program_url]
+    for p, camp, label, open_ in links:
+        if label and open_ and not chosen:
+            return submit(p, camp, label)
 
     # 2. A clip to check
-    waiting = pipeline.awaiting_review(conn)
     if waiting:
         pick = max(0, min(pick, len(waiting) - 1))
         c = waiting[pick]
@@ -655,10 +668,9 @@ def _next_task(conn, settings: Settings, pick: int = 0) -> str:
             f'<button {BIG}>&#128078; Delete</button></form>'
             f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
             f'<input type="hidden" name="back" value="/"><button class="primary" {BIG}>&#128077; Post it</button></form></div>'
-            + _redo_form(c["id"])))
+            + _redo_form(c["id"]) + _details_link(c["id"])))
 
     # 3. A clip to post from the phone
-    ready = pipeline.ready_to_post(conn)
     if ready:
         pick = max(0, min(pick, len(ready) - 1))
         c = ready[pick]
@@ -668,17 +680,22 @@ def _next_task(conn, settings: Settings, pick: int = 0) -> str:
         video = f'/media/{e(c["media_token"])}.mp4'
         rules = _short_rules(camp)
         return card(f"Post this clip on {e(name)}", (
-            _pager(pick, len(ready)) +
-            f'<video class="fit" controls playsinline preload="metadata" src="{video}"></video>'
+            ("" if chosen else _pager(pick, len(ready))) +
+            f'<video class="fit small" controls playsinline preload="metadata" src="{video}"></video>'
             f'<textarea id="next-caption" readonly style="display:none">{e(c["description"])}</textarea>'
             f'<button id="share-btn" class="primary" {BIG} disabled data-label="1. Share to {e(name)}" '
             f'onclick="return shareClip(\'next-caption\', \'{video}?download=1\')">Getting the video ready&hellip;</button>'
             f'<p class="muted">Pick <b>{e(name)}</b>, hold the caption box, tap <b>Paste</b> (it is already copied), then '
             f'<b>Post</b>. {rules}</p>'
-            + _link_step(p, "/")
+            + _link_step(p, "/") + _details_link(c["id"])
             + NEXT_JS + f'<script>prepareClip("{video}");</script>'))
 
-    # 4. Clips being made, or nothing to do
+    # 4. A link with no deadline
+    for p, camp, label, open_ in links:
+        if not label:
+            return submit(p, camp, "")
+
+    # 5. Clips being made, or nothing to do
     if (pipeline.status(conn) or {}).get("state") == "running":
         return card("Making your clips&hellip;", '<p>This takes 5 to 20 minutes. You can close this page and come back.</p>')
     scheduled = len(pipeline.scheduled_posts(conn))
@@ -966,6 +983,12 @@ def _checklist_html(campaign) -> str:
             + "".join(f'<label><input type="checkbox"> {html.escape(i)}</label>' for i in items) + '</div>')
 
 
+def _clip_href(c: dict) -> str:
+    """A clip that needs you opens on Home, where every clip is decided and posted the same way; others open their page."""
+    needs = c["state"] == "waiting" or any(p["status"] == "ready" for p in c["posts"])
+    return f'/?show={c["id"]}#next' if needs and c["has_video"] else f'/clip/{c["id"]}'
+
+
 def _clip_needs(c: dict) -> str:
     """One line saying what a clip is waiting for."""
     if c["state"] == "waiting":
@@ -980,6 +1003,9 @@ def _clip_needs(c: dict) -> str:
                 when = post_time_label(p["scheduled_at"])
                 parts.append(f"{name} posts {'within 5 minutes' if when == 'now' else 'at ' + html.escape(when)}")
         return " &middot; ".join(parts) or "Approved"
+    views = [p["views"] for p in c["posts"] if p["status"] == "posted" and p.get("views")]
+    if views:
+        return f'<span class="good"><b>{sum(views):,} views</b></span>{" &#11088; Your best" if c.get("best") else ""}'
     done = sorted({PLATFORM_NAMES.get(p["platform"], p["platform"]) for p in c["posts"] if p["status"] == "posted"})
     return '<span class="good">Posted</span> on ' + ", ".join(done)
 
@@ -1005,11 +1031,16 @@ def _library(conn, settings: Settings) -> str:
     groups: dict[str, list[dict]] = {}
     for c in clips:
         groups.setdefault(c["campaign_id"] or "", []).append(c)
+    def seen(c: dict) -> int:
+        return sum(p["views"] or 0 for p in c["posts"] if p["status"] == "posted")
+    watched = sorted((c for c in clips if seen(c)), key=seen)
+    if len(watched) > 1 and seen(watched[-1]) > seen(watched[-2]):
+        watched[-1]["best"] = True
     blocks = []
     for campaign_id, items in groups.items():
         items.sort(key=lambda c: c["state"] == "posted")  # what still needs you comes first
         rows = "".join(
-            f'<a class="clip" href="/clip/{c["id"]}">'
+            f'<a class="clip" href="{_clip_href(c)}">'
             + (f'<video muted playsinline preload="metadata" data-src="/media/{e(c["media_token"])}.mp4#t=0.5"></video>'
                if c["has_video"] and c["media_token"] else '<u></u>')
             + f'<span><b>{e(c["title"])}</b><small>{_clip_needs(c)} &middot; {c["seconds"]:.0f}s</small></span><em>&#8250;</em></a>'
@@ -1118,7 +1149,7 @@ def status_page(conn, settings: Settings) -> str:
             f'<div class="row" style="margin-top:6px"><a class="button" href="/clip/{c["id"]}">Open</a></div></div>')
     body = "".join(out) or '<p class="muted">No clips yet.</p>'
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width, initial-scale=1"><title>Clip status</title><style>{_CSS}</style></head><body><main>'
+            f'content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" sizes="192x192" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><title>Clip status</title><style>{_CSS}</style></head><body><main>'
             f'<p><a href="/">&larr; Back to the dashboard</a></p><h1>Clip status</h1>'
             f'<p class="muted">Every clip, newest first. Times are Eastern. Open a clip to act on it.</p>{body}'
             f'</main></body></html>')
@@ -1191,7 +1222,7 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
         # Post it shows the caption with a Copy button, so it isn't repeated above it
         + ("" if posting else f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>')
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
-        + (f'<section>{_checklist_html(camp)}</section>' if camp and c["state"] == "approved" else "")
+        + (f'<details class="fold"><summary>Rules for this campaign</summary>{_checklist_html(camp)}</details>' if camp and c["state"] == "approved" else "")
         + posting +
         f'<section><h2>More</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS + VOICE_JS)))
 
@@ -1357,7 +1388,7 @@ def _settings(conn, settings: Settings) -> str:
 
 
 def render(conn, settings: Settings, notice: str = "", error: str = "", form_values: dict | None = None,
-           edit_id: str = "", pick: int = 0) -> str:
+           edit_id: str = "", pick: int = 0, show: int = 0) -> str:
     e = html.escape
     paused = db.get(conn, "paused") == "1"
     earn = pipeline.earnings(conn, settings)
@@ -1365,7 +1396,7 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         "SELECT COALESCE(SUM(views), 0) AS views, SUM(status = 'posted') AS posted"
         " FROM posts").fetchone()
     pending = pipeline.pending_submissions(conn)
-    pending_html = _label_todo(conn) + (_submissions(pending, settings, conn) if pending else '<p class="muted">Nothing waiting.</p>')
+    pending_html = _label_todo(conn) + (_submissions(pending, settings, conn) if pending else "")
     if len(pending) > 1:
         pending_html += '<form method="post" action="/submitted" style="margin-top:10px"><button>Mark all submitted</button></form>'
     board = strategy.leaderboard(conn)
@@ -1391,14 +1422,13 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         engine_note=_engine_note(conn, paused), voice=VOICE_JS,
         campaigns_open=" open" if form_values or not campaigns.load(settings.data_dir) else "",
         todo=_todo(conn, settings),
-        nav_clips=_badge(len(pipeline.awaiting_review(conn)) + sum(len(c['posts']) for c in pipeline.ready_to_post(conn))),
-        nav_links=_badge(len(pending)),
-        next=_next_task(conn, settings, pick),
-        state="paused" if paused else "running", state_class="bad" if paused else "good",
+        nav_clips=_badge(len(pipeline.awaiting_review(conn)) + sum(len(c['posts']) for c in pipeline.ready_to_post(conn)) + len(pending)),
+        next=_next_task(conn, settings, pick, show),
+        state=' <span class="bad">&middot; paused</span>' if paused else "",
         earned=f"{sum(r['estimated_usd'] for r in earn):,.2f}", views=f"{totals['views']:,}",
         posted=totals["posted"] or 0,
         toggle="resume" if paused else "pause", toggle_label="Resume" if paused else "Pause",
-        pending=pending_html,
+        pending=f'<section id="links"><h2>Links to submit</h2>{pending_html}</section>' if pending_html else "",
         trending=_trending(conn),
         # the per-campaign table only when there is more than one campaign to compare
         earnings=_table(["Campaign", "Clips", "Posts", "Views", "Est. $"],
@@ -1502,6 +1532,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
         def do_GET(self):
             if self.path == "/health":
                 return self._send(200, b"ok", "text/plain")
+            if self.path == "/icon.png":  # nothing secret: phones fetch it without the login
+                return self._send(200, ICON, "image/png")
             url = urlsplit(self.path)
             if url.path == "/privacy":
                 return self._send(200, PRIVACY.encode())
@@ -1544,8 +1576,9 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 pick = max(0, int(query.get("n", "1")) - 1)  # "n" counts from 1 in the address
             except ValueError:
                 pick = 0
+            show = query.get("show", "")
             self._page(notice=query.get("notice", ""), error=query.get("error", ""), edit_id=query.get("edit", ""),
-                       pick=pick)
+                       pick=pick, show=int(show) if show.isdecimal() and len(show) < 12 else 0)
 
         def _youtube_disconnect(self, conn) -> None:
             """Cancel the saved login at Google, forget it and stop automatic YouTube posting."""
