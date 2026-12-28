@@ -682,7 +682,7 @@ def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work
         frames = []
         for c in clips:
             length = c["end"] - c["start"]
-            times = [c["start"] + 0.2, *(c["start"] + length * f for f in (0.25, 0.5, 0.75)), c["end"] - 0.3]
+            times = [c["start"] + 0.2, c["start"] + min(1.5, length / 6), *(c["start"] + length * f for f in (0.25, 0.5, 0.75)), c["end"] - 0.3]
             frames.append([(t, media.frame_at(video, work / "check.jpg", t)) for t in times])
         return ai.check_clips(claude, clips, frames, words, duration=duration, **limits)
     except Exception:

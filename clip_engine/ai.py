@@ -33,6 +33,26 @@ TITLE_STYLE_GUIDE = {
 }
 
 
+# How a clip should open. One text for every step that chooses a moment or writes its words, so they agree.
+OPENING_RULES = (
+    "How to open a clip (most viewers decide in about 2 seconds, and they see before they hear):\n"
+    "- Picture first. Open on the most striking picture the moment has, with some movement in it, then write words that fit "
+    "that exact picture. What is seen, said and written in the first seconds must be about the same thing; if they "
+    "don't match, choose another start or other words.\n"
+    "- Topic at once. A stranger must know what the clip is about from the first line and the on-screen words. Vague teases that "
+    "fit any video ('You won't believe this', 'Wait for it', 'This is crazy') are not allowed.\n"
+    "- Then a gap. Set what people expect against what really happens (it looks easy, but...; everyone does X, this does Y; "
+    "before and after), so they need the rest of the clip to close it. Never give the answer away in the opening, and only "
+    "promise what the clip really shows.\n"
+    "- Pick the angle that gives the biggest honest contrast: what this will change; a test and its result; how it was done; look "
+    "at this; something few people know; most people have this wrong.\n"
+    "- Easy words. Short, active, for a 12-year-old, with one possible meaning. Where it fits, speak to 'you' and to something the "
+    "viewer wants or struggles with, and name something they already know instead of a technical term.\n"
+    "- hook_text is 3 to 5 words, big on screen. It adds to the first spoken line instead of repeating it or the title.\n"
+    "If rules or instructions given to you ask for plain wording, no hype or no on-screen words, those win over this."
+)
+
+
 class ClaudeRefused(RuntimeError):
     pass
 
@@ -182,8 +202,7 @@ def pick_clips(
         "summary of what's said (platforms reward an original angle; attribution is added "
         "separately). "
         "Tags: 5-10 search terms. "
-        "hook_text: 2-6 words shown on screen for the first 3 seconds to stop the scroll "
-        "(a tease of the payoff, not the title repeated). "
+        "hook_text: 3-5 words shown on screen for the first 3 seconds, written as described below. "
         "score: 1-10, how likely a stranger scrolling past watches this to the end and "
         "shares it. Be harsh: 5 is an average clip, 8+ is rare. Only return moments that "
         "are genuinely strong; returning fewer clips is better than weak ones. "
@@ -193,7 +212,7 @@ def pick_clips(
         "the punchline, the result, the reaction; (3) it needs no earlier context: no 'he', 'that' or 'as I said' "
         "pointing at something the viewer never saw; (4) someone would send it to a friend. A moment missing its hook "
         "or its payoff scores 5 at most. Read the whole transcript before choosing, compare the candidates, and move "
-        "each start as late and each end as early as the moment allows."
+        "each start as late and each end as early as the moment allows.\n\n" + OPENING_RULES
     )
     want = min(want, count)
     if want > 1:
@@ -317,11 +336,12 @@ def pick_visual(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], 
         "or a menu; something changes or pays off inside it (a reveal, a win, a fail, a before and after, a close "
         "call, a finished result); and it ends just after that payoff. Start and end on a shot change where one is "
         "near.\n"
-        "title: at most 80 characters, says plainly what the viewer sees in a way that makes them curious. hook_text: 2 to 6 "
-        "words shown on screen for the first 3 seconds, a tease of what is coming. With no voice, these words do the "
+        "title: at most 80 characters, says plainly what the viewer sees in a way that makes them curious. hook_text: 3 to 5 "
+        "words shown on screen for the first 3 seconds. With no voice, these words do the "
         "job of the opening line. Both must be true to the frames: no names, numbers or claims you can't see, no emoji, "
         "no clickbait. hashtags: 3 to 5 specific ones. score: 1 to 10, how likely a stranger watches to the end; 5 is "
-        "average. why: one short plain sentence a 10-year-old understands, saying why people will watch it.")
+        "average. why: one short plain sentence a 10-year-old understands, saying why people will watch it.\n\n"
+        + OPENING_RULES)
     if avoid:
         text += (f"\n\nThe owner already rejected the clip(s) at {spans(avoid)} seconds. Unless their instructions ask for "
                  "the same part, choose a clearly different moment.")
@@ -356,13 +376,15 @@ def check_clips(client: anthropic.Anthropic, clips: list[dict], frames: list[lis
         for t, jpeg in frames[i]:
             content += [{"type": "text", "text": f"{t:.1f}s:"}, _image(jpeg)]
     content.append({"type": "text", "text": (
-        "For every clip answer: does the first second grab (picture and words together)? Is the payoff inside, and does the "
+        "For every clip answer: do the first two frames, the first words said and the on-screen hook grab, and are they about the "
+        "same thing? Would a stranger know the topic by second 2 and want to know what comes next? Is the payoff inside, and does the "
         "clip end right after it? Does it make sense alone? Then set start and end: move the start later past any warm-up "
         "or earlier if the hook is cut off; move the end to just after the payoff; never cut a sentence. Move each by at "
         f"most 8 seconds and keep the length {min_sec} to {max_sec} seconds. keep: false if it is boring, confusing, blurry, "
         "a black or menu screen, or breaks a rule. score: your own honest 1 to 10 (5 is average, 8 is rare). title and "
-        "hook_text: keep them if they are good and true to what is seen and said, otherwise fix them. why: one short plain "
-        "sentence a 10-year-old understands, saying why people will watch it."
+        "hook_text: keep them if they follow the opening rules below and are true to what is seen and said, otherwise rewrite them to "
+        "fit the opening frames. A clip whose opening can't be made clear and gripping scores 5 at most. why: one short plain "
+        "sentence a 10-year-old understands, saying why people will watch it.\n\n" + OPENING_RULES
         + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))})
     verdicts = {v["clip"]: v for v in _json_call(client, content, CHECK_SCHEMA, effort="medium")["clips"]}
     out = []

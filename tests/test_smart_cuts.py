@@ -166,7 +166,7 @@ def test_claude_watches_a_silent_video_and_your_instructions_choose_the_cut(tmp_
     assert clip["start_sec"] == pytest.approx(10, abs=0.1) and clip["end_sec"] == pytest.approx(18, abs=0.1)
     first, second = (c.kwargs["messages"][0]["content"] for c in claude.beta.messages.create.call_args_list)
     assert sum(b["type"] == "image" for b in first) >= 20 and "use the spinning part" in first[-1]["text"]
-    assert sum(b["type"] == "image" for b in second) == 5
+    assert sum(b["type"] == "image" for b in second) == 6  # two of them from the first 2 seconds
 
 
 def test_redo_of_a_silent_video_makes_a_different_clip(tmp_path, monkeypatch):
@@ -222,3 +222,18 @@ def test_transcript_lines_end_where_sentences_do():
     words[-1] = {"start": 6.0, "end": 6.4, "word": " go"}
     assert [x["text"] for x in media.sentences(words)] == [" a full tank of gas.", " Anyway let us", " go"]
     assert media.sentences([]) == []
+
+
+def test_every_step_that_picks_or_checks_a_clip_uses_the_same_opening_rules():
+    """The owner's hook lessons: picture first, topic at once, then a gap. A campaign's own rules still come last and win."""
+    calls = _answers({"clips": [_moment(10, 30)]}, {"clips": [_moment(10, 30)]}, {"clips": []})
+    seg = [{"start": s, "end": s + 5, "text": "t"} for s in range(0, 60, 5)]
+    ai.pick_clips(calls, seg, source_title="T", fmt="short", min_sec=15, max_sec=25, title_style="question", count=1, rules="NO HYPE")
+    ai.pick_visual(calls, [(1.0, b"j")], source_title="T", duration=60, cuts=[], lively=[], min_sec=15, max_sec=25, count=1, rules="NO HYPE")
+    ai.check_clips(calls, [_moment(10, 30)], [[(10.2, b"j")]], [], min_sec=15, max_sec=25, count=1, rules="NO HYPE")
+    for call in calls.beta.messages.create.call_args_list:
+        said = call.kwargs["messages"][0]["content"]
+        said = said if isinstance(said, str) else said[-1]["text"]
+        assert said.count(ai.OPENING_RULES) == 1 and said.index(ai.OPENING_RULES) < said.index("NO HYPE")
+        assert "2-6 words" not in said and "2 to 6" not in said
+    assert "those win over this" in ai.OPENING_RULES

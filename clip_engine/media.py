@@ -167,7 +167,7 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
         f"Style: Default,{FONT},{size},{base},{edge},{SHADOW},0,1,{7 if short else 4},{3 if short else 0},{align},{side},{side},{margin}\n"
-        f"Style: Hook,{FONT},{75 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},0,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},260\n\n"
+        f"Style: Hook,{FONT},{88 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},0,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},260\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Text\n"
     )
     clip_words = [w for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05]

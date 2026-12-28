@@ -368,3 +368,13 @@ This replaces the five-tab layout above.
 - **Who is it for?** and **What do you want?** are buttons to tap; talking and typing still work.
 - Words on the clips use Montserrat ExtraBold, shipped in `clip_engine/fonts/` with its license (SIL OFL 1.1), and each group pops in.
 - Colours, corners and shadows are set once at the top of `PAGE` in `clip_engine/dashboard.py`, for light and dark phones.
+
+## How clips open
+
+`OPENING_RULES` in `clip_engine/ai.py` is the one place that says how a clip should open. It is used when picking moments from
+talking videos, from silent videos, and in the final check, which looks at two frames from the first 2 seconds:
+
+- the most striking picture first, with words that match it; the topic clear at once; then a gap that makes people stay;
+- 3 to 5 easy words on screen, no vague teases, nothing the clip doesn't show. Campaign rules and your instructions always win.
+
+The ideas are common short-video practice, written in our own words after studying a public tutorial. None of its text is copied.
