@@ -378,3 +378,13 @@ talking videos, from silent videos, and in the final check, which looks at two f
 - 3 to 5 easy words on screen, no vague teases, nothing the clip doesn't show. Campaign rules and your instructions always win.
 
 The ideas are common short-video practice, written in our own words after studying a public tutorial. None of its text is copied.
+
+## Banners and logos on clips
+
+**More, Campaigns, Banner and logo** (`/look?id=<campaign>`) holds up to 5 pictures or moving banners per campaign (`clip_engine/overlays.py`,
+files in `DATA_DIR/overlays/`), so a promo code's banner only goes on that campaign's clips. *My own clips* has its own set.
+
+- png, jpg, webp, gif, mp4, mov and webm. See-through parts are kept and a green background is removed. Short ones repeat to the end.
+- They are laid on after cropping, so they are never cut off, and the words move out of their way. The page shows a sample.
+- Only new clips get them. A program with one banner per promo code needs one campaign per code.
+- **Approved captions** can be one caption with several lines, and can allow the app's own opening words on the video.

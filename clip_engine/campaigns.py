@@ -59,6 +59,7 @@ class Campaign:
     allow_music: bool = True  # False if the program forbids adding background music
     approved_captions: list[str] = field(default_factory=list)  # if set, a clip's caption is one of these, word for word, and nothing else
     paid_label: bool = True  # False if the program forbids the platforms' own paid-promotion / paid-partnership switches
+    own_words: bool = False  # with approved captions: opening words on the video are still allowed
     trim_start: float = 0.0  # seconds cut from the start of every source video (rating cards, intros)
     trim_end: float = 0.0    # seconds cut from the end of every source video (logos, end cards)
     submit_within_minutes: int = 0  # the program only accepts a link submitted this soon after posting (0: no limit)
@@ -153,10 +154,12 @@ class CampaignError(ValueError):
 BULLETS = "\u2022\u25cf\u25cb\u25aa\u25a0\u25e6\u2023\u2043*\u00b7\u2013\u2014-"
 
 
-def approved_captions(text: str) -> list[str]:
-    """One caption per line, as pasted. Bullet marks that come along when copying a list out of a Google Doc
+def approved_captions(text: str, whole: bool = False) -> list[str]:
+    """One caption per line, as pasted (whole: it is a single caption with several lines). Bullet marks that come along when copying a list out of a Google Doc
     are removed, since the campaign wants the caption exactly as written and a bullet isn't part of it."""
     lines = (line.strip().lstrip(BULLETS + " \t").strip() for line in text.splitlines())
+    if whole:
+        return [caption] if (caption := "\n".join(lines).strip()) else []
     return list(dict.fromkeys(line for line in lines if line))
 
 
@@ -242,7 +245,8 @@ def from_form(form: dict[str, str], platforms: list[str]) -> Campaign:
         platforms=chosen,
         niche=form.get("niche", "").strip(),
         allow_music=form.get("allow_music") == "on",
-        approved_captions=approved_captions(form.get("approved_captions", "")),
+        approved_captions=approved_captions(form.get("approved_captions", ""), form.get("one_caption") == "on"),
+        own_words=form.get("own_words") == "on",
         disclosure_line=_disclosure(form.get("disclosure_line", "")),
         trim_start=_seconds(form.get("trim_start", ""), "Skip at the start"),
         trim_end=_seconds(form.get("trim_end", ""), "Skip at the end"),

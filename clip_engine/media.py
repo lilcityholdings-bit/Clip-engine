@@ -128,12 +128,13 @@ def _clean(text: str) -> str:
 
 
 def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: str = "",
-                 center: bool = False, look: dict | None = None) -> str:
+                 center: bool = False, look: dict | None = None, hook_top: int = 260, words_up: int = 0) -> str:
     """Burned-in captions.
 
     Shorts: 3-word chunks in the lower third with the spoken word highlighted, plus
     an optional hook line at the top for the first few seconds. Long clips: plain
     8-word lines at the bottom. `look` is an example's style (see example.py) and changes the Shorts' text only.
+    hook_top and words_up keep the words clear of a banner (see overlays.room).
     """
     short = fmt == "short"
     res, size, margin, per_chunk = ((1080, 1920), 92, 520, 3) if short else ((1920, 1080), 54, 60, 8)
@@ -157,6 +158,10 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
             hook_ink, hook_back = WHITE, BLACK
         elif look["hook"] == "plain":
             boxed, hook_ink, hook_back = 1, WHITE, BLACK
+    if align == 2 and short:
+        margin = max(margin, words_up)
+    elif align == 8 and hook_top > 260:
+        margin = max(margin, hook_top + 220)
     edge = WHITE if base == BLACK else BLACK
     # Keep text away from the screen edges and the buttons down the right side of TikTok/Reels.
     side = 110 if short else 60
@@ -167,7 +172,7 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
         f"Style: Default,{FONT},{size},{base},{edge},{SHADOW},0,1,{7 if short else 4},{3 if short else 0},{align},{side},{side},{margin}\n"
-        f"Style: Hook,{FONT},{88 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},0,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},260\n\n"
+        f"Style: Hook,{FONT},{88 if short else int(size * 0.9)},{hook_ink},{hook_back},{SHADOW},0,{boxed},{18 if boxed == 3 else 6},0,8,{side},{side},{hook_top}\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Text\n"
     )
     clip_words = [w for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05]
@@ -299,11 +304,12 @@ def has_audio(video: Path) -> bool:
 
 
 def render(video: Path, out: Path, start: float, end: float, fmt: str, captions: str,
-           frame: layout.Layout | None = None, music: Path | None = None, grade: str = "") -> Path:
+           frame: layout.Layout | None = None, music: Path | None = None, grade: str = "", over: list[dict] | None = None) -> Path:
     """Cut [start, end] and format it.
 
     Shorts are 1080x1920 using the given layout (see layout.py). Long clips are
     1920x1080. Audio is normalized to -14 LUFS, the loudness YouTube and TikTok target.
+    over: banners and logos to lay on top (see overlays.py).
     """
     out.parent.mkdir(parents=True, exist_ok=True)
     subs = out.with_suffix(".ass")
@@ -326,6 +332,11 @@ def render(video: Path, out: Path, start: float, end: float, fmt: str, captions:
             inputs += ["-stream_loop", "-1", "-i", str(Path(music).resolve())]
         graph += ";" + audio_graph(bool(music))
         audio_maps = ["-map", "[aout]"]
+    if over and fmt == "short":
+        from . import overlays
+        more, stacked = overlays.layer(over, inputs.count("-i"))
+        inputs += more
+        graph = graph.replace("[v]", "[base]") + ";" + stacked
     # Run inside the output folder so the subtitles filter gets a plain file name.
     _run([
         "ffmpeg", "-y", "-v", "error", *inputs,

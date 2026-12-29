@@ -42,9 +42,9 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from . import campaigns, db, example, manual, pipeline, policy, strategy, youtube
+from . import campaigns, db, example, manual, overlays, pipeline, policy, strategy, youtube
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -133,7 +133,7 @@ video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.
 .talk[hidden] {{ display:none; }} .talk.on {{ background:var(--bad); border-color:var(--bad); color:#fff; }}
 .pick {{ display:flex; gap:8px; }} .pick > * {{ flex:1; margin:0; text-align:center; font-size:16px; font-weight:600; padding:16px 6px; cursor:pointer;
   border:1px solid transparent; border-radius:14px; background:var(--tint); color:var(--text); }}
-.pick b {{ display:block; font-size:26px; line-height:1.3; }} .hide-file {{ position:absolute; width:1px; height:1px; opacity:0; }}
+.pick b {{ display:block; font-size:26px; line-height:1.3; }} .hide-file {{ position:absolute; width:1px !important; min-width:0; height:1px; padding:0 !important; border:0; opacity:0; overflow:hidden; }}
 .hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
 .pills, .ideas {{ display:flex; flex-wrap:wrap; gap:8px; }} .ideas {{ margin-bottom:8px; }}
 .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
@@ -290,6 +290,9 @@ def _campaign_rows(settings: Settings) -> str:
         actions = [f'<a class="button" href="/?edit={e(c.id)}#campaign-form">Edit</a>',
                    f'<form class="inline" method="post" action="/campaigns/toggle"><input type="hidden" name="id" '
                    f'value="{e(c.id)}"><button>{"Pause" if c.active else "Resume"}</button></form>']
+        on_top = len(overlays.items(settings.data_dir, c.id))
+        actions.insert(0, f'<a class="button" href="/look?id={e(quote(c.id))}">&#127991; Banner and logo'
+                          f'{f" ({on_top})" if on_top else ""}</a>')
         actions.append(f'<form class="inline" method="post" action="/campaigns/delete" onsubmit="return '
                            f'confirm(\'Delete this campaign? Its past clips stay. You can add it again later.\')"><input type="hidden" '
                            f'name="id" value="{e(c.id)}"><button>Delete</button></form>')
@@ -297,7 +300,57 @@ def _campaign_rows(settings: Settings) -> str:
                      f'<div class="muted">${c.rate_per_1k_views:,.2f} per 1,000 views &middot; '
                      f'{e(", ".join(PLATFORM_NAMES.get(p, p) for p in c.platforms))}</div>'
                      f'<div class="row" style="margin-top:8px">{" ".join(actions)}</div></div>')
-    return "".join(cards) or '<p class="muted">No campaigns yet. Add the first one below.</p>'
+    return ("".join(cards) or '<p class="muted">No campaigns yet. Add the first one below.</p>') + (
+        f'<p><a href="/look?id={campaigns.OWN_ID}">Banner and logo for my own clips</a></p>')
+
+
+LOOK_JS = """<script>
+function addPicture(input, id) {
+  const file = input.files[0], note = document.getElementById('look-note');
+  if (!file) { return; }
+  note.className = 'muted'; note.textContent = 'Adding ' + file.name + '...'; input.disabled = true;
+  fetch('/look/add?' + new URLSearchParams({id: id, name: file.name}), {method: 'POST', body: file})
+    .then(function (r) { return r.json().then(function (got) { if (!r.ok) { throw new Error(got.message); } location.reload(); }); })
+    .catch(function (err) { note.className = 'bad'; input.disabled = false; input.value = '';
+      note.textContent = err instanceof TypeError ? 'No connection. Try again.' : err.message; });
+}
+</script>"""
+
+
+def _look_page(campaign, settings: Settings) -> str:
+    """Banner and logo: add a file, tap where it goes, and see it on a sample clip."""
+    e = html.escape
+    everything = overlays.items(settings.data_dir, campaign.id)
+    keep = f'<input type="hidden" name="id" value="{e(campaign.id)}">'
+    cards = []
+    for i in everything:
+        mine = keep + f'<input type="hidden" name="item" value="{i["id"]}">'
+
+        def picks(field: str, options: dict[str, str], other: str) -> str:
+            return (f'<form method="post" action="/look/change" class="pills" style="margin-top:8px">{mine}'
+                    f'<input type="hidden" name="{other}" value="{i[other]}">' + "".join(
+                        f'<button name="{field}" value="{value}" aria-pressed="{"true" if i[field] == value else "false"}">{label}</button>'
+                        for value, label in options.items()) + '</form>')
+        whole = i["size"] == overlays.WHOLE
+        sizes = {**{s: s.capitalize() for s in overlays.SIZES}, **({overlays.WHOLE: "Whole screen"} if i["h"] > i["w"] * 1.5 else {})}
+        cards.append(f'<section><b style="overflow-wrap:anywhere">{e(i["name"])}</b>'
+                     + (' <span class="muted">green background removed</span>' if i["green"] else "")
+                     + ("" if whole else picks("place", overlays.PLACES, "size")) + picks("size", sizes, "place")
+                     + f'<form method="post" action="/look/remove" style="margin-top:10px" onsubmit="return confirm(\'Take it off?\')">{mine}'
+                       '<button>Remove</button></form></section>')
+    stamp = hashlib.sha256(json.dumps(everything).encode()).hexdigest()[:10]  # a new address when something moved
+    sample = (f'<section><h2>How it looks</h2><img alt="A sample clip with your banner and logo" style="display:block;margin:0 auto;width:min(100%,270px);'
+              f'aspect-ratio:9/16;border-radius:12px" src="/look/preview.jpg?id={e(quote(campaign.id))}&amp;v={stamp}"></section>' if everything else "")
+    name = "my own clips" if campaign.personal else campaign.name
+    body = (f'<p><a href="/#campaigns">&larr; Back</a></p><h1>Banner and logo</h1><p class="muted">For {e(name)}. They go on every new '
+            'clip you make for it. Clips you already made don\'t change.</p>'
+            '<section><input type="file" id="look-file" class="hide-file" '
+            f'onchange="addPicture(this, {e(json.dumps(campaign.id))})"><div class="pick"><label for="look-file"><b>&#10133;</b>'
+            f'{"Add another" if everything else "Add a banner or logo"}</label></div>'
+            '<p id="look-note" class="muted" role="status">A picture or a moving banner. A green background is removed for you.</p></section>'
+            + sample + "".join(cards)
+            + ('<p><a class="button primary" href="/#tab-add">Done. Make clips</a></p>' if everything else "") + LOOK_JS)
+    return CLIP_PAGE.replace("{title}", "Banner and logo").replace("{body}", body)
 
 
 UPLOAD_JS = """<script>
@@ -919,7 +972,9 @@ def _campaign_form(values: dict | None, editing: bool, open_form: bool) -> str:
     if isinstance(sources, list):
         sources = "\n".join(sources)
     captions = v.get("approved_captions", "")
+    one_caption = " checked" if v.get("one_caption") == "on" else ""
     if isinstance(captions, list):
+        one_caption = " checked" if any("\n" in c for c in captions) else ""
         captions = "\n".join(captions)
     music_checked = " checked" if v.get("allow_music", True) not in (False, "off") else ""
     paid_checked = " checked" if v.get("paid_label", True) not in (False, "off") else ""
@@ -934,8 +989,10 @@ def _campaign_form(values: dict | None, editing: bool, open_form: bool) -> str:
 <label>Pay per 1,000 views, in dollars</label><input type="text" name="rate" inputmode="decimal" required placeholder="1.50" value="{val("rate_per_1k_views")}">
 <label>Creator's videos <small>channel, playlist, Google Drive or Dropbox links; one per line. Leave empty if the campaign gives you files to download: you upload those under Add your own video</small></label>
 <textarea name="sources" placeholder="https://www.youtube.com/@creator/videos">{e(sources)}</textarea>
-<label>Approved captions <small>only if the campaign supplies them: one per line. The engine uses one exactly as written and adds nothing else (no hashtags, links, credit lines or on-screen text)</small></label>
+<label>Approved captions <small>only if the campaign supplies them: one per line. The engine uses one exactly as written and adds nothing else to it (no hashtags, links or credit lines)</small></label>
 <textarea name="approved_captions" placeholder="first look at the new drone @brand #ad">{e(captions)}</textarea>
+<label><input type="checkbox" name="one_caption"{one_caption}> The box above is one caption with several lines</label>
+<label><input type="checkbox" name="own_words"{" checked" if v.get("own_words") in (True, "on") else ""}> Opening words on the video are allowed too</label>
 <label>Disclosure on its own line <small>only if the campaign says the #Ad must sit alone on the line right after the caption, as the first hashtag; type it here, e.g. #Ad. The engine then writes: caption, that line, then at most 2 related hashtags, with no credit or other lines</small></label>
 <input type="text" name="disclosure_line" placeholder="#Ad" value="{val("disclosure_line")}">
 <label>Required in every caption <small>tags or @mentions the campaign asks for</small></label>
@@ -1026,8 +1083,10 @@ def campaign_checklist(campaign) -> list[str]:
     if campaign.disclosure_line:
         items.append(f"{campaign.disclosure_line} sits alone on the line right after the caption text (the copied "
                      "caption already has it).")
-    else:
+    elif not campaign.approved_captions or all("#ad" in c.lower() for c in campaign.approved_captions):
         items.append("Keep the #ad disclosure in the caption (the copied caption already has it).")
+    if campaign.approved_captions:
+        items.append("Don't change the caption: the campaign wants it word for word.")
     if not campaign.allow_music:
         items.append("Don't add any sound or music.")
     items.append("Don't switch on Paid partnership, Branded content or any ad option, and don't boost the post."
@@ -1633,10 +1692,12 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                         '<p><a href="/#clips">&larr; Back to Your clips</a></p><h1>That clip is not here any more</h1>'
                         '<p class="muted">It was rejected, deleted or has expired.</p>')).encode())
                 return self._send(200, page.encode())
-            if url.path != "/":
+            if url.path not in ("/", "/look", "/look/preview.jpg"):
                 return self._send(404, b"not found", "text/plain")
             if not self._authorized():
                 return self._deny()
+            if url.path != "/":
+                return self._look(url)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
                 pick = max(0, int(query.get("n", "1")) - 1)  # "n" counts from 1 in the address
@@ -1784,6 +1845,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 return self._send(403, b"forbidden", "text/plain")
             if self.path.startswith("/campaigns/"):
                 return self._campaign_action()
+            if self.path.startswith("/look/"):
+                return self._look_action()
             if self.path.startswith("/example/"):
                 return self._take_example()
             if self.path.startswith("/manual-video/part?"):
@@ -1940,6 +2003,52 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                               **example.for_item(conn, settings.data_dir, form.get("example", ""))})
             return self._redirect("/?" + urlencode({"notice": start_now(conn, settings, "Video added.")}))
 
+        def _look_campaign(self, campaign_id: str):
+            return next((c for c in [*campaigns.load(settings.data_dir), campaigns.OWN] if c.id == campaign_id), None)
+
+        def _look(self, url) -> None:
+            """The page for a campaign's banner and logo, and its sample picture."""
+            campaign = self._look_campaign(parse_qs(url.query).get("id", [""])[0])
+            if campaign is None:
+                return self._send(404, b"no such campaign", "text/plain")
+            if url.path == "/look":
+                return self._send(200, _look_page(campaign, settings).encode())
+            try:
+                self._send(200, overlays.preview(settings.data_dir, campaign.id, settings.work_dir), "image/jpeg")
+            except Exception:
+                log.exception("no preview")
+                self._send(500, b"no preview", "text/plain")
+
+        def _look_action(self) -> None:
+            """Add (the file is the raw body), move or remove something on top of a campaign's clips."""
+            url = urlsplit(self.path)
+            if url.path == "/look/add":
+                q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                code, reply = 200, {}
+                try:
+                    if self._look_campaign(q.get("id", "")) is None:
+                        raise manual.UploadError("That campaign is gone.")
+                    overlays.add(self.rfile, int(self.headers.get("Content-Length") or 0), q.get("name", ""), settings.data_dir, q["id"])
+                except manual.UploadError as exc:
+                    code, reply = 400, {"message": str(exc)}
+                except Exception:
+                    log.exception("overlay failed")
+                    code, reply = 500, {"message": "The file did not arrive. Try again."}
+                self._send(code, json.dumps(reply).encode(), "application/json")
+                self.close_connection = code != 200  # leftover body bytes must not be read as a new request
+                return
+            form = {k: v[0] for k, v in self._form().items()}
+            campaign = self._look_campaign(form.get("id", ""))
+            if campaign is None:
+                return self._send(404, b"no such campaign", "text/plain")
+            if url.path == "/look/change":
+                overlays.change(settings.data_dir, campaign.id, form.get("item", ""), form.get("place", ""), form.get("size", ""))
+            elif url.path == "/look/remove":
+                overlays.remove(settings.data_dir, campaign.id, form.get("item", ""))
+            else:
+                return self._send(404, b"not found", "text/plain")
+            self._redirect("/look?" + urlencode({"id": campaign.id}))
+
         def _take_example(self) -> None:
             """A clip whose style to copy, as a file (the raw body) or a link. Replies with its id for the form."""
             code, reply = 200, {}
@@ -2058,7 +2167,7 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 campaigns.save(settings.data_dir, campaign)
                 done = "updated." if existed else "added."
                 if not campaign.sources:
-                    done += " Next: upload its video under Add your own video, just below the campaigns."
+                    done += " Needs a banner or logo? Tap Banner and logo on its card. Then tap Add and choose its video."
                 elif not existed:
                     done += " Tap Make clips now to start."
                 return self._redirect("/?" + urlencode({"notice": f"Campaign {campaign.name} {done}"}))
@@ -2070,6 +2179,7 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 campaigns.save(settings.data_dir, campaign)
             elif self.path == "/campaigns/delete":
                 campaigns.remove(settings.data_dir, campaign.id)
+                overlays.remove_all(settings.data_dir, campaign.id)
             else:
                 return self._send(404, b"not found", "text/plain")
             self._redirect("/#campaigns")

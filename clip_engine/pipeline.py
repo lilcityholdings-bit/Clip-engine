@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # the Anthropic library takes ~45 MB; only the clip-making process needs it
     import anthropic
 
-from . import ai, campaigns, db, example, manual, media, moments, policy, sources, strategy, trends
+from . import ai, campaigns, db, example, manual, media, moments, overlays, policy, sources, strategy, trends
 from .config import Settings
 from .db import clips_today, posts_today
 from .layout import Layout
@@ -961,7 +961,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             if fixed:
                 # The campaign dictates the caption: use it exactly, with no hashtags, tags, links, credit lines
                 # or on-screen hook text of our own, and don't treat its repeats as spam.
-                clip = {**clip, "title": fixed, "description": fixed, "tags": [], "hashtags": [], "hook_text": ""}
+                clip = {**clip, "title": fixed.split("\n")[0][:100], "description": fixed, "tags": [], "hashtags": [],
+                        "hook_text": clip.get("hook_text", "") if campaign.own_words else ""}
             elif not job.whole:  # videos made together are different on purpose
                 twin = policy.near_duplicate(clip["title"], recent)
                 if twin and not (job.item or {}).get("redo"):  # a clip you asked to have redone may sound like its sister
@@ -1000,13 +1001,16 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 frame = Layout("blur")
             elif look and frame and frame.kind == "blur" and look["framing"].startswith("fills"):
                 frame = Layout("track", keys=[(0.0, 0.5)])  # nobody to follow: the middle of the picture
+            over = overlays.items(settings.data_dir, campaign.id) if campaign else []  # this campaign's banner and logo
             out = media.render(
                 cut, out_dir / f"{token}.mp4", start, end, arms["format"],
                 media.captions_ass(spoken, start, end, arms["format"], clip.get("hook_text", ""),
-                                   center=bool(frame and frame.kind == "stack"), look=look),
+                                   center=bool(frame and frame.kind == "stack"), look=look,
+                                   **(overlays.room(over) if over else {})),
                 frame=frame,
                 music=library.get(arms.get("music", "none")),
                 **({"grade": look["color"]} if look else {}),
+                **({"over": over} if over else {}),
             )
             cur = conn.execute(
                 "INSERT INTO clips (source_identifier, campaign_id, start_sec, end_sec, title, description, tags,"
