@@ -51,8 +51,8 @@ def test_a_green_banner_and_a_logo_land_on_the_clip_for_its_whole_length(tmp_pat
         for at in (0.2, 2.4):  # the 1 second banner keeps going to the end
             r, g, b = _pixel(out, at, x + w // 2, y + h // 2)
             assert r > 180 and b > 180 and g < 90
-            r, g, b = _pixel(out, at, x + 20, y + 10)
-            assert b > 150 and g < 90  # the green is gone: the video shows through
+            r, g, b = _pixel(out, at, x - 20, y + 10)
+            assert b > 150 and g < 90 and r < 90  # the green is gone: the video shows through
             r, g, b = _pixel(out, at, 150, 200)
             assert r > 180 and b < 90
     rate = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", str(out)],
@@ -63,7 +63,8 @@ def test_a_green_banner_and_a_logo_land_on_the_clip_for_its_whole_length(tmp_pat
 @pytest.mark.parametrize("name,codec", [("b.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"]), ("b.mov", ["-c:v", "qtrle", "-pix_fmt", "argb"]),
                                         ("b.gif", ["GIF"])])
 def test_see_through_files_keep_their_see_through_parts(tmp_path, name, codec):
-    source = "color=black@0:s=600x200:d=0.6:r=10,format=rgba,drawbox=x=200:y=50:w=200:h=100:c=red@1:t=fill:replace=1"
+    source = "color=black@0:s=600x200:d=0.6:r=10,format=rgba,drawbox=x=200:y=50:w=200:h=100:c=red@1:t=fill:replace=1," \
+             "drawbox=x=60:y=150:w=40:h=40:c=red@1:t=fill:replace=1"
     if codec == ["GIF"]:
         source, codec = source + ",split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse", []
     f = _make(tmp_path / name, source, *codec)
@@ -84,7 +85,7 @@ def test_a_full_screen_banner_is_laid_over_exactly_and_the_words_move_away(tmp_p
     ass = media.captions_ass([], 0, 1, "short", **room)
     assert f",2,110,110,{room['words_up']}\n" in ass
     assert overlays.room([]) == {"hook_top": 260, "words_up": 0}
-    top = {**item, "size": "large", "place": "top", "w": 900, "h": 300, "ink": [0.0, 1.0]}
+    top = {**item, "size": "large", "place": "top", "w": 900, "h": 300, "crop": [0, 0, 900, 300]}
     assert overlays.room([top])["hook_top"] == 120 + 300 + 45
 
 
@@ -173,3 +174,27 @@ def test_the_same_banner_is_not_added_twice(tmp_path):
     with pytest.raises(manual.UploadError, match="already added"):
         _add(tmp_path, logo)
     assert len(overlays.items(tmp_path, "pod")) == 1
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_empty_space_around_a_banner_does_not_make_it_tiny(tmp_path):
+    """A small code that slides 200px, in a big see-through picture (how OneState sends theirs)."""
+    file = tmp_path / "code.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=black@0:s=1920x1080:r=30:d=2,format=rgba", "-f", "lavfi",
+                    "-i", "color=red:s=400x120:r=30:d=2", "-filter_complex", "[0][1]overlay=x='660+100*t':y=480:format=auto,format=argb",
+                    "-c:v", "qtrle", str(file)], check=True)
+    item = _add(tmp_path, file)
+    x, y, w, h = item["crop"]
+    assert 640 <= x <= 660 and 465 <= y <= 480 and 590 <= w <= 640 and 118 <= h <= 150  # all of the slide, none of the rest
+    assert (item["place"], item["size"]) == ("bottom", "large")
+    left, top, wide, high = overlays.box(item)
+    assert wide == 900 and top + high == overlays.BOTTOM_EDGE and left == 90
+    # one added before this fix is put right by itself
+    saved = overlays._folder(tmp_path, "pod") / "items.json"
+    saved.write_text(saved.read_text().replace('"crop"', '"was"'))
+    assert overlays.items(tmp_path, "pod")[0]["crop"] == item["crop"]
+    jpg = tmp_path / "p.jpg"
+    jpg.write_bytes(overlays.preview(tmp_path, "pod", tmp_path / "work"))
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(jpg), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+    red = [i // 3 % 540 for i in range(0, len(raw), 3) if raw[i] > 180 and raw[i + 1] < 70 and raw[i + 2] < 70]
+    assert max(red) - min(red) > 250  # was about 95

@@ -40,7 +40,13 @@ def items(data_dir: Path, campaign_id: str) -> list[dict]:
         saved = json.loads((folder / "items.json").read_text())
     except FileNotFoundError:
         return []
-    return [{**i, "path": str((folder / i["file"]).resolve())} for i in saved]
+    everything = [{**i, "path": str((folder / i["file"]).resolve())} for i in saved]
+    if any("crop" not in i for i in everything):  # added before empty edges were trimmed
+        for i in everything:
+            if "crop" not in i:
+                i["crop"] = _visible(i, Path(i["path"]))
+        _save(data_dir, campaign_id, everything)
+    return everything
 
 
 def _save(data_dir: Path, campaign_id: str, everything: list[dict]) -> None:
@@ -74,6 +80,33 @@ def _frames(item: dict, path: Path, seconds: float) -> list:
     return out
 
 
+def _visible(item: dict, path: Path) -> list[int]:
+    """x, y, width, height of the part that ever has something on it. Banner files often sit in a big empty picture, and
+    would come out tiny if that were counted. The whole move is watched, so nothing that slides or grows is cut off."""
+    import numpy as np
+    whole = [0, 0, item["w"], item["h"]]
+    scale = min(1, 480 / max(item["w"], item["h"]))
+    w, h = max(2, round(item["w"] * scale)), max(2, round(item["h"] * scale))
+    decoder = _input({**item, "moving": True}, str(path))[2:-2]
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", *decoder, "-t", "30", "-i", str(path), "-vf",
+                              f"{'fps=8,' if item['moving'] else ''}{_key(item)}scale={w}:{h},format=rgba", "-f", "rawvideo", "-"],
+                             capture_output=True, timeout=90).stdout
+    except subprocess.TimeoutExpired:
+        return whole
+    count = len(raw) // (w * h * 4)
+    if not count:
+        return whole
+    seen = np.frombuffer(raw, np.uint8, count * w * h * 4).reshape(count, h, w, 4)[..., 3].max(axis=0) > (90 if item["green"] else 24)
+    rows, cols = seen.any(axis=1).nonzero()[0], seen.any(axis=0).nonzero()[0]
+    if not len(rows):
+        return whole
+    edge = 2  # small pixels of slack, for soft edges
+    x, y = max(0, int((cols[0] - edge) / scale)), max(0, int((rows[0] - edge) / scale))
+    right, bottom = min(item["w"], int((cols[-1] + 1 + edge) / scale)), min(item["h"], int((rows[-1] + 1 + edge) / scale))
+    return [x, y, right - x, bottom - y]
+
+
 def _study(path: Path) -> dict:
     """Size, whether it moves, a green background to remove, and which part of its height has something on it."""
     probe = json.loads(subprocess.run(
@@ -99,6 +132,7 @@ def _study(path: Path) -> dict:
     rows = seen.any(axis=1).nonzero()[0]
     item["ink"] = [round(float(rows[0] / len(seen)), 3), round(float((rows[-1] + 1) / len(seen)), 3)]
     item["filled"] = round(float(seen.mean()), 3)
+    item["crop"] = _visible(item, path)
     return item
 
 
@@ -144,7 +178,7 @@ def add(stream, length: int, name: str, data_dir: Path, campaign_id: str) -> dic
     taken = {i["place"] for i in have if i["size"] != WHOLE}
     if tall and item["h"] >= 900:
         place, size = "bottom", WHOLE
-    elif item["w"] >= item["h"] * 2 and "bottom" not in taken:
+    elif item["crop"][2] >= item["crop"][3] * 2 and "bottom" not in taken:
         place, size = "bottom", "large"
     else:
         place, size = ("top left" if "top left" not in taken else "top right"), "small"
@@ -179,8 +213,9 @@ def box(item: dict) -> tuple[int, int, int, int]:
         scale = min(W / item["w"], H / item["h"])
         w, h = round(item["w"] * scale), round(item["h"] * scale)
         return (W - w) // 2, (H - h) // 2, w, h
-    scale = min(SIZES[item["size"]] / item["w"], MAX_HEIGHT / item["h"])
-    w, h = max(2, round(item["w"] * scale)), max(2, round(item["h"] * scale))
+    _, _, wide, high = item["crop"]
+    scale = min(SIZES[item["size"]] / wide, MAX_HEIGHT / high)
+    w, h = max(2, round(wide * scale)), max(2, round(high * scale))
     x = SIDE if item["place"] == "top left" else W - SIDE - w if item["place"] == "top right" else (W - w) // 2
     y = {"middle": (H - h) // 2, "bottom": BOTTOM_EDGE - h}.get(item["place"], TOP_EDGE)
     return x, y, w, h
@@ -191,7 +226,7 @@ def room(everything: list[dict]) -> dict:
     hook_top, words_up = 260, 0
     for i in everything:
         _, y, _, h = box(i)
-        top, bottom = (y + i["ink"][0] * h, y + i["ink"][1] * h)
+        top, bottom = (y + i["ink"][0] * h, y + i["ink"][1] * h) if i["size"] == WHOLE else (y, y + h)
         if bottom < H * 0.42:
             hook_top = max(hook_top, round(bottom) + 45)
         elif top > H * 0.5:
@@ -206,7 +241,8 @@ def layer(everything: list[dict], first: int) -> tuple[list[str], str]:
         x, y, w, h = box(item)
         inputs += _input(item, item["path"])
         over = "v" if n == len(everything) - 1 else f"on{n}"
-        graph.append(f"[{first + n}:v]{_key(item)}scale={w}:{h},format=rgba[pic{n}];"
+        cut = "" if item["size"] == WHOLE else "crop={2}:{3}:{0}:{1}:exact=1,".format(*item["crop"])
+        graph.append(f"[{first + n}:v]{_key(item)}{'format=rgba,' if cut else ''}{cut}scale={w}:{h},format=rgba[pic{n}];"
                      f"[{under}][pic{n}]overlay={x}:{y}:eof_action=repeat[{over}]")
         under = over
     return inputs, ";".join(graph)
