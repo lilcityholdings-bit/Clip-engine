@@ -482,6 +482,25 @@ function sendingBar(part) {  // shown on every tab, so you always know it is sti
   el.hidden = part === null;
   if (part !== null) { el.textContent = 'Uploading ' + Math.round(100 * part) + '%. Keep this page open.'; }
 }
+// A short video can't give many clips: say so before they are made, not after.
+let footage = 0;
+function measure(files, form) {
+  footage = 0;
+  const turn = sendTurn, films = files.filter(f => /\\.(mp4|mov|mkv|webm|m4v)$/i.test(f.name)); let sum = 0, left = films.length;
+  films.forEach(f => {
+    const v = document.createElement('video'), url = URL.createObjectURL(f); v.preload = 'metadata';
+    const done = secs => { URL.revokeObjectURL(url); sum += secs; left -= 1; if (!left && turn === sendTurn) { footage = isFinite(sum) ? sum : 0; fits(form); } };
+    v.onloadedmetadata = () => done(v.duration); v.onerror = () => done(NaN); v.src = url;
+  });
+  fits(form);
+}
+function fits(form) {
+  const files = form.file.files.length, asked = +form.count.value, shortest = parseInt(form.seconds.value || '15', 10);
+  const mixed = files > 1 && form.mode.value === 'combine', room = files ? mixed ? files : files > 1 ? 4 : footage ? Math.max(1, Math.floor(footage / shortest)) : 4 : 4;
+  form.querySelector('.fits').textContent = asked <= room ? '' : mixed
+    ? 'You picked ' + files + ' files, so I can make up to ' + room + ' different videos. Add more files for ' + asked + '.'
+    : 'Your video is ' + Math.round(footage) + ' seconds long. That is enough for ' + (room === 1 ? '1 clip' : 'about ' + room + ' clips') + '. Choose a longer video for ' + asked + '.';
+}
 function showFiles(form) {
   const files = Array.from(form.file.files), box = form.querySelector('.picked'), bar = form.querySelector('progress');
   const turn = ++sendTurn, name = files.length === 1 ? files[0].name : files.length + ' files';
@@ -490,6 +509,7 @@ function showFiles(form) {
   if (!files.length) { return; }
   const bad = files.find(f => !/\\.(mp4|mov|mkv|webm|m4v|jpe?g|png|webp)$/i.test(f.name));
   if (bad) { form.file.value = ''; box.className = 'picked bad'; box.textContent = bad.name + ' is not a video. Choose another one.'; return; }
+  measure(files, form);
   const all = files.reduce((n, f) => n + f.size, 0) || 1;
   let before = 0;
   bar.hidden = false; bar.value = 0; window.uploading = true; keepAwake();
@@ -516,6 +536,7 @@ function syncButtons(form) {
     a.textContent = 'Edit ' + form.campaign.options[form.campaign.selectedIndex].text; edit.append(a);
   }
   form.querySelectorAll('.nums button').forEach(b => b.setAttribute('aria-pressed', b.dataset.n === form.count.value));
+  fits(form);
   form.querySelectorAll('.ideas button').forEach(b => b.setAttribute('aria-pressed', form.notes.value.includes(b.dataset.say)));
 }
 function typeName(form) { form.querySelector('.typed').hidden = false; form.who.focus(); }
@@ -766,7 +787,7 @@ VOICE_JS = """<script>
 
 def _length_select(blank: str) -> str:
     """The clip-length picker; `blank` is the first option (leave it to the engine, or keep the old length)."""
-    return ('<select name="seconds" style="width:100%;font:inherit;padding:9px"><option value="">' + blank + '</option>'
+    return ('<select name="seconds" onchange="if (window.fits && this.form.count) fits(this.form)" style="width:100%;font:inherit;padding:9px"><option value="">' + blank + '</option>'
             + "".join(f'<option value="{k}">{v}</option>' for k, v in manual.LENGTH_CHOICES.items()) + '</select>')
 
 
@@ -1063,7 +1084,7 @@ def _own_video(conn, settings: Settings) -> str:
     nums = "".join(f'<button type="button" data-n="{n}" aria-pressed="{"true" if n == 2 else "false"}" onclick="howMany(this)">{n}</button>'
                    for n in range(1, manual.MAX_VIDEOS + 1))
     count = ('<label class="step">3. How many clips do you want?</label><div class="pills nums">' + nums + '</div>'
-             '<select name="count" hidden>'
+             '<div class="fits bad" role="status"></div><select name="count" hidden>'
              + "".join(f'<option value="{n}"{" selected" if n == 2 else ""}>{n}</option>' for n in range(1, manual.MAX_VIDEOS + 1))
              + '</select>')
     review = ('<label style="margin-top:10px"><input type="checkbox" name="review" checked> Let me watch each clip before '
@@ -1075,8 +1096,8 @@ def _own_video(conn, settings: Settings) -> str:
              '<label>Title</label><input type="text" name="title">')
     several = ('<div class="checks several" style="display:none;margin-top:10px">'
                '<b>You picked several files:</b><br>'
-               '<label><input type="radio" name="mode" value="combine" checked> Mix them into new videos</label><br>'
-               '<label><input type="radio" name="mode" value="each"> Clip each video by itself</label><br>'
+               '<label><input type="radio" name="mode" value="combine" checked onchange="fits(this.form)"> Mix them into new videos</label><br>'
+               '<label><input type="radio" name="mode" value="each" onchange="fits(this.form)"> Clip each video by itself</label><br>'
                '<span class="muted">An example is only used when each video is clipped by itself.</span></div>')
     look = example.last_look(conn)
     again = (f'<label style="margin-top:10px"><input type="checkbox" onchange="sameExample(this.form, this.checked)"> Same style as last '
