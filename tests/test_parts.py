@@ -74,3 +74,13 @@ def test_the_clip_font_is_the_one_that_ships_with_the_app(tmp_path):
                           f"subtitles=c.ass:fontsdir={media.FONTS}", "-f", "null", "-"], cwd=tmp_path, capture_output=True, text=True).stderr
     chosen = [line for line in log.splitlines() if "fontselect" in line]
     assert chosen and all("Montserrat-ExtraBold" in line.split("->")[1] for line in chosen), log[-1500:]
+
+
+def test_what_arrived_before_a_drop_is_kept_and_a_late_copy_adds_nothing(tmp_path):
+    whole = bytes(range(256)) * 12000  # about 3 MB, sent as one piece
+    part_id, size = manual.save_part(io.BytesIO(whole[:2_000_000]), len(whole), "", 0, len(whole), "a.mp4", tmp_path)
+    assert size == 2_000_000
+    assert manual.save_part(io.BytesIO(whole), len(whole), part_id, 0, len(whole), "a.mp4", tmp_path)[1] == size
+    rest = whole[size:]
+    assert manual.save_part(io.BytesIO(rest), len(rest), part_id, size, len(whole), "a.mp4", tmp_path)[1] == len(whole)
+    assert manual.finish_parts(part_id, len(whole), tmp_path).read_bytes() == whole

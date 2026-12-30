@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -75,7 +76,8 @@ def save_upload(stream, length: int, filename: str, data_dir: Path) -> Path:
     return path
 
 
-MAX_PART = 8 * CHUNK
+MAX_PART = 40 * 1024 * 1024  # the phone sends up to 32 MB at a time
+_part_lock = threading.Lock()
 
 
 def save_part(stream, length: int, part_id: str, offset: int, total: int, filename: str, data_dir: Path) -> tuple[str, int]:
@@ -86,25 +88,29 @@ def save_part(stream, length: int, part_id: str, offset: int, total: int, filena
         raise UploadError("The file is empty." if total <= 0 else f"That file is over {MAX_UPLOAD_MB} MB. Trim it first.")
     if not 0 < length <= MAX_PART:
         raise UploadError("The upload was cut off. Try again.")
-    block = stream.read(length)
     folder = upload_dir(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
     if part_id:
         path = _part(part_id, data_dir)
-        if path is None:
-            return "", 0  # cleaned up meanwhile: start again
+        if path is None:  # cleaned up meanwhile: start again
+            while length > 0 and (block := stream.read(min(CHUNK, length))):  # an unread body would look like a lost connection
+                length -= len(block)
+            return "", 0
     else:
         if shutil.disk_usage(folder).free < total * 1.5:
             raise UploadError("There isn't enough space for this video. Delete some old clips you don't need, then try again.")
         part_id = secrets.token_hex(8)
         path = folder / f"part-{part_id}{ext}"
         path.touch()
-    size = path.stat().st_size
-    if offset == size and len(block) == length and size + length <= total:
-        with open(path, "ab") as out:
-            out.write(block)
-        size += length
-    return part_id, size
+    at, left = offset, length
+    while left and (block := stream.read(min(CHUNK, left))):  # written as it arrives: what got here before a drop is kept
+        with _part_lock:
+            if at == path.stat().st_size and at + len(block) <= total:  # else it is a repeat, or another try is ahead of this one
+                with open(path, "ab") as out:
+                    out.write(block)
+        at += len(block)
+        left -= len(block)
+    return part_id, path.stat().st_size
 
 
 def _part(part_id: str, data_dir: Path) -> Path | None:

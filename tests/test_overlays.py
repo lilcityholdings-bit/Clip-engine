@@ -164,3 +164,12 @@ def test_a_made_clip_gets_the_banner_the_whole_caption_and_opening_words(tmp_pat
     assert made == 1 and row["title"] == CAPTION.split("\n")[0] and row["description"] == CAPTION
     assert seen["over"][0]["name"] == "banner.mp4" and "Wait" in seen["captions"]
 
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_the_same_banner_is_not_added_twice(tmp_path):
+    logo = _logo(tmp_path)
+    _add(tmp_path, logo)
+    with pytest.raises(manual.UploadError, match="already added"):
+        _add(tmp_path, logo)
+    assert len(overlays.items(tmp_path, "pod")) == 1

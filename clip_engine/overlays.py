@@ -117,14 +117,18 @@ def add(stream, length: int, name: str, data_dir: Path, campaign_id: str) -> dic
     folder = _folder(data_dir, campaign_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{secrets.token_hex(8)}{ext}"
+    seen = hashlib.sha256()
     try:
         with open(path, "wb") as out:
             left = length
             while left and (block := stream.read(min(manual.CHUNK, left))):
                 out.write(block)
+                seen.update(block)
                 left -= len(block)
         if left:
             raise manual.UploadError("The file did not arrive completely. Try again.")
+        if any(hashlib.sha256(Path(i["path"]).read_bytes()).digest() == seen.digest() for i in have if Path(i["path"]).stat().st_size == length):
+            raise manual.UploadError("You already added that one. It is in the list below.")
         try:
             item = _study(path)
         except Exception:

@@ -306,14 +306,26 @@ def _campaign_rows(settings: Settings) -> str:
 
 
 LOOK_JS = """<script>
+const MOST_MB = """ + str(overlays.MAX_MB) + """;
 function addPicture(input, id) {
   const file = input.files[0], note = document.getElementById('look-note');
   if (!file) { return; }
   note.className = 'muted'; note.textContent = 'Adding ' + file.name + '...'; input.disabled = true;
-  fetch('/look/add?' + new URLSearchParams({id: id, name: file.name}), {method: 'POST', body: file})
-    .then(function (r) { return r.json().then(function (got) { if (!r.ok) { throw new Error(got.message); } location.reload(); }); })
-    .catch(function (err) { note.className = 'bad'; input.disabled = false; input.value = '';
-      note.textContent = err instanceof TypeError ? 'No connection. Try again.' : err.message; });
+  function stop(why) { note.className = 'bad'; input.disabled = false; input.value = ''; note.textContent = why; }
+  if (file.size > MOST_MB * 1048576) { stop(file.name + ' is ' + Math.round(file.size / 1048576) + ' MB. That is too big for a banner or logo (' + MOST_MB + ' MB at most). Is it the right file?'); return; }
+  const send = new XMLHttpRequest();  // fetch can't say how far an upload is
+  send.open('POST', '/look/add?' + new URLSearchParams({id: id, name: file.name}));
+  send.upload.onprogress = function (ev) {
+    const part = Math.floor(100 * ev.loaded / ev.total);
+    note.textContent = part < 100 ? 'Adding ' + file.name + ': ' + part + '%. Keep this page open.' : 'Almost done. Checking the file...';
+  };
+  send.onload = function () {
+    if (send.status === 200) { location.reload(); return; }
+    let why = 'That did not work. Try again.'; try { why = JSON.parse(send.responseText).message; } catch (err) {}
+    stop(why);
+  };
+  send.onerror = function () { stop('No connection. Try again.'); };
+  send.send(file);
 }
 </script>"""
 
@@ -399,24 +411,30 @@ const PIECE = 2 * 1024 * 1024;
 let sending = null, sendTurn = 0;
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function sendFile(file, turn, progress) {
-  let id = '', at = 0, misses = 0;
+  let id = '', at = 0, misses = 0, piece = PIECE;
+  const began = Date.now();
   while (!id || at < file.size) {
     let body, r, got;
-    try { body = await file.slice(at, at + PIECE).arrayBuffer(); }
+    try { body = await file.slice(at, at + piece).arrayBuffer(); }
     catch (err) { throw new Error('Your phone could not open ' + file.name + '. If it is only in the cloud, save it to your phone first.'); }
     if (turn !== sendTurn) { throw new Error('replaced'); }
+    const sent = Date.now();
     try {
       r = await fetch('/manual-video/part?' + new URLSearchParams({id: id, offset: at, total: file.size, name: file.name}), {method: 'POST', body: body});
       got = await r.json();
       if (r.status >= 500) { throw new TypeError('server'); }
     } catch (err) {
-      misses += 1;
+      misses += 1; piece = PIECE;
       if (misses > 30) { throw new Error('The connection keeps dropping. Try again on Wi-Fi.'); }
       progress(at / file.size, 'Connection lost. Waiting to carry on'); await pause(Math.min(1000 * misses, 8000)); continue;
     }
     if (!r.ok) { throw new Error(got.message); }
     if (got.size > at) { misses = 0; } else if (++misses > 30) { throw new Error('The upload got stuck. Choose the video again.'); }
-    id = got.id; at = got.size; progress(at / file.size, 'Uploading');
+    id = got.id; at = got.size;
+    // A pause after every piece wastes time: send bigger ones while each still takes only a few seconds.
+    if (Date.now() - sent < 4000) { piece = Math.min(piece * 2, 16 * PIECE); }
+    const left = Math.round((Date.now() - began) / at * (file.size - at) / 1000);
+    progress(at / file.size, (left > 5 && Date.now() - began > 4000 ? 'About ' + (left < 60 ? left + ' seconds' : Math.ceil(left / 60) + ' min') + ' left. ' : '') + 'Uploading');
   }
   return id;
 }
