@@ -138,7 +138,7 @@ video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.
 .hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
 .pills, .ideas {{ display:flex; flex-wrap:wrap; gap:8px; }} .ideas {{ margin-bottom:8px; }}
 #sending {{ position:fixed; left:0; right:0; bottom:calc(66px + env(safe-area-inset-bottom)); z-index:9; text-align:center; padding:8px; font-weight:600; background:var(--accent); color:var(--on); }}
-#own-video .other, .typed .newone, .editone {{ margin-top:8px; }} #own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .options {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }} .options > * {{ text-align:center; margin:0; }} .nums button {{ min-width:58px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
+#own-video .other, .typed, .typed .newone, .editone {{ margin-top:10px; }} #own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .options {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }} .options > * {{ text-align:center; margin:0; }} .nums button {{ min-width:58px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
 .pills button[aria-pressed=true], .ideas button[aria-pressed=true] {{ background:var(--accent); border-color:var(--accent); color:var(--on); }}
 button:disabled {{ opacity:.55; }}
 progress {{ width:100%; height:10px; accent-color:var(--accent); }} progress[hidden], select[hidden] {{ display:none; }}
