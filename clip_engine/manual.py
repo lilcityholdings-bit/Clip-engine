@@ -20,8 +20,8 @@ from . import db
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".m4v")
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 ALLOWED_EXTENSIONS = VIDEO_EXTENSIONS + IMAGE_EXTENSIONS
-MAX_PIECES = 30  # most files that can be combined into one video
-MAX_VIDEOS = 4   # most different videos made from one set of files
+MAX_PIECES = 60  # most files picked at once: 30 pairs of a before and an after
+MAX_VIDEOS = 50  # most clips asked for in one go. There is no daily limit on videos you add yourself
 BATCH_KEY = "manual_batches"
 BATCH_MAX_AGE_HOURS = 24
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "2000"))
@@ -247,7 +247,7 @@ def clean_length(value: str) -> str:
 
 
 def clean_captions(value: str) -> list[str]:
-    """Captions the owner typed, one per line (at most 4, 150 characters each)."""
+    """Captions the owner typed, one per line (150 characters each)."""
     lines = [re.sub(r"[\x00-\x1f\x7f]", " ", line).strip() for line in (value or "").splitlines()]
     return [line[:150] for line in lines if line][:MAX_VIDEOS]
 
@@ -404,7 +404,7 @@ def redo_files(conn: sqlite3.Connection) -> list[str]:
 
 
 def clean_count(value: str) -> int:
-    """How many different videos to make from a set of files: 1 to 4 (the most one upload may produce)."""
+    """How many different videos to make from a set of files, or clips from one video: 1 to MAX_VIDEOS."""
     try:
         return max(1, min(MAX_VIDEOS, int(value)))
     except (TypeError, ValueError):

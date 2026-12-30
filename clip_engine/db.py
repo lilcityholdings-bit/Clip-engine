@@ -81,6 +81,9 @@ def connect(path: Path | str) -> sqlite3.Connection:
     _add_column(conn, "clips", "why", "TEXT")  # why Claude picked this moment, shown when you decide
     _add_column(conn, "clips", "narration", "TEXT")  # JSON, see narrate.py
     _add_column(conn, "clips", "plain_path", "TEXT")  # the clip without its narration, so that can be changed
+    _add_column(conn, "clips", "hooks", "TEXT")  # JSON, see hooks.py
+    _add_column(conn, "clips", "checks", "TEXT")  # JSON, see checks.py
+    _add_column(conn, "clips", "reject_why", "TEXT")  # what the owner said when turning it down
     return conn
 
 

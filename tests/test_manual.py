@@ -665,8 +665,8 @@ def test_hand_posting_tips_follow_the_campaign_rules():
     assert "trending sound" in dashboard.app_tip("tiktok", None) and dashboard.app_tip("youtube", sega).startswith("YouTube app")
 
 
-def test_one_upload_makes_two_to_four_clips():
-    assert pipeline.MIN_CLIPS_PER_UPLOAD == 2 and pipeline.MAX_CLIPS_PER_UPLOAD == 4 == manual.MAX_VIDEOS
+def test_how_many_clips_one_upload_makes():
+    assert (pipeline.MIN_CLIPS_PER_UPLOAD, pipeline.DEFAULT_CLIPS_PER_UPLOAD) == (2, 4) and pipeline.MAX_CLIPS_PER_UPLOAD == manual.MAX_VIDEOS >= 20
 
 
 # --- several different videos from one set of files ---------------------------------------------------------
@@ -740,7 +740,7 @@ def test_assemble_many_makes_separate_videos_in_one_working_file(tmp_path):
     assert abs(windows[1][1] - media.duration(out)) < 0.3
 
 
-def test_produce_makes_each_built_video_its_own_clip_and_keeps_to_the_daily_limit(tmp_path, monkeypatch):
+def test_produce_makes_each_built_video_its_own_clip_whatever_the_daily_limit(tmp_path, monkeypatch):
     from clip_engine.config import Settings
     from tests.test_core import FakePub, _claude_returning
 
@@ -769,10 +769,10 @@ def test_produce_makes_each_built_video_its_own_clip_and_keeps_to_the_daily_limi
         rendered.append((start, end, frame.kind)), out.parent.mkdir(parents=True, exist_ok=True),
         out.write_bytes(b"c"), out)[3])
     made = pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None, {"youtube": FakePub("youtube")}, 5)
-    assert made == 4  # five were asked for, but the gradual start allows 4 today
-    assert [r[:2] for r in rendered] == [(0.0, 20.0), (20.0, 42.0), (42.0, 61.0), (61.0, 80.0)] and {r[2] for r in rendered} == {"blur"}
+    assert made == 5  # the gradual start allows 4 a day, but never holds back your own videos
+    assert [r[:2] for r in rendered] == [(0.0, 20.0), (20.0, 42.0), (42.0, 61.0), (61.0, 80.0), (80.0, 99.0)] and {r[2] for r in rendered} == {"blur"}
     titles = [r["title"] for r in conn.execute("SELECT title FROM clips ORDER BY id")]
-    assert titles == [f"Look number {i} at the drone" for i in range(4)]  # different captions, none dropped as repeats
+    assert titles == [f"Look number {i} at the drone" for i in range(5)]  # different captions, none dropped as repeats
     descriptions = [r["description"] for r in conn.execute("SELECT description FROM clips ORDER BY id")]
     assert all(d.startswith(t + "\n#Ad") for d, t in zip(descriptions, titles))
 
@@ -1088,16 +1088,16 @@ def test_upload_and_link_forms_carry_the_clip_count_and_the_review_choice(server
         return urllib.request.urlopen(req, timeout=5).status
 
     assert upload("campaign=pod&name=a.mp4&count=3&review=1") == 200
-    assert upload("campaign=pod&name=b.mp4&count=99") == 200  # capped at 4; review not ticked
+    assert upload("campaign=pod&name=b.mp4&count=99") == 200  # capped; review not ticked
     first, second = manual.queue(db.connect(tmp_path / "clip_engine.db"))
     assert first["count"] == 3 and first["review"] is True
-    assert second["count"] == 4 and second["review"] is False
+    assert second["count"] == manual.MAX_VIDEOS and second["review"] is False
     _get(base + "/manual-video/link", "s3cret", data=b"campaign=pod&url=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F1&count=2&review=on")
     link = manual.queue(db.connect(tmp_path / "clip_engine.db"))[-1]
     assert link["count"] == 2 and link["review"] is True
     page = _get(base + "/", "s3cret").read().decode()
     assert "How many clips do you want?" in page and "Let me watch each clip before it can post" in page
-    assert '<option value="4">' in page and '<option value="5">' not in page
+    assert 'data-n="20"' in page and f'max="{manual.MAX_VIDEOS}"' in page
 
 
 def test_an_upload_makes_exactly_the_number_of_clips_asked_for(tmp_path, monkeypatch):
@@ -1173,7 +1173,7 @@ def test_clip_cards_have_download_and_delete_buttons(server, tmp_path):
         conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, ?, 'review', datetime('now'))", (cid, p))
     conn.commit()
     page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
-    assert f'download="clip-{cid}.mp4">Download</a>' in page and "No, delete it" in page
+    assert f'download="clip-{cid}.mp4">Download</a>' in page and "Just delete it" in page
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
     soon = (datetime.now(ZoneInfo("America/New_York")) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
@@ -1199,7 +1199,7 @@ def test_every_clip_list_has_a_delete(server, tmp_path):
     conn.commit()
     page = _get(base + "/", "s3cret").read().decode()
     assert "/clip/delete" not in page and f'href="/clip/{cid}"' in page  # the list only opens clips: no delete to hit by mistake
-    assert "No, delete it" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert "Just delete it" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     posted_id, posted_file = _posted_clip(conn, tmp_path)  # a posted clip kept for reposting
     page = _get(f"{base}/clip/{posted_id}", "s3cret").read().decode()
     assert "Delete video" in page and "/clip/delete-video" in page
@@ -1244,7 +1244,7 @@ def test_your_clips_lists_every_clip_by_campaign_and_each_has_its_own_page(serve
 
     detail = _get(f"{base}/clip/{waiting}", "s3cret").read().decode()
     assert f'src="/media/{"a" * 32}.mp4"' in detail and "caption line" in detail and "Back to Your clips" in detail
-    assert all(w in detail for w in ("Yes, post it", "No, delete it", "Redo with changes", "Download", "Waiting for your approval"))
+    assert all(w in detail for w in ("Yes, post it", "Just delete it", "Make a new one", "Download", "Waiting for your approval"))
     after = _get(f"{base}/review/approve", "s3cret", data=f"id={waiting}&choose=1&platforms=tiktok&back=/clip/{waiting}".encode()).read().decode()
     assert "Post it on TikTok" in after and "Back to Your clips" in after  # approving lands back on its page
     assert after.count("caption line") == 1 and after.count(">Download</a>") == 0  # caption and download shown once, in Post it
@@ -1667,7 +1667,7 @@ def test_do_this_next_shows_one_thing_at_a_time_in_order_of_urgency(tmp_path):
     assert "navigator.share" in card and f'value="{ready_post}"' in card and "Don't add music" in card
     waiting_clip, _ = clip("waiting one", "review")
     card = dashboard._next_task(conn, settings)
-    assert "Do you want to post this clip?" in card and "Post it</button>" in card and "Delete</button>" in card  # checking comes first
+    assert "Do you want to post this clip?" in card and "Post it</button>" in card and "Not good" in card  # checking comes first
     _, sub = clip("posted one", "posted", url="https://tiktok.com/t/x",
                   posted_at=__import__("datetime").datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"))
     card = dashboard._next_task(conn, settings)
@@ -1826,8 +1826,8 @@ def test_review_cards_offer_redo_with_changes(server, tmp_path):
     cid, _ = _posted_clip(conn, tmp_path, platforms=("tiktok",))
     conn.execute("UPDATE posts SET status = 'review', url = NULL WHERE clip_id = ?", (cid,))
     conn.commit()
-    assert "Redo with changes" in _get(base + "/", "s3cret").read().decode()
-    assert "Redo with changes" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
+    assert "Make a new one" in _get(base + "/", "s3cret").read().decode()
+    assert "Make a new one" in _get(f"{base}/clip/{cid}", "s3cret").read().decode()
     assert 'name="notes"' in _get(base + "/", "s3cret").read().decode()
 
 

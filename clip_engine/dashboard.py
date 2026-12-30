@@ -22,6 +22,8 @@ POST /campaigns/toggle pause or resume one campaign
 POST /campaigns/delete remove a campaign added from the dashboard
 GET  /media/<t>.mp4    rendered clip, served under an unguessable token
 GET  /clip/<id>   one clip: watch it, approve, reject, delete, download
+GET  /quick       every clip waiting for a decision, to keep or turn down one after another
+POST /clip/hook, /clip/narrate   change the opening words or the voice of a clip that isn't posted yet
 GET  /health           liveness check for Railway
 GET  /privacy          public privacy policy (Google asks for one)
 GET  /connect/youtube  start Google sign-in; /oauth/youtube/callback finishes it
@@ -44,7 +46,7 @@ from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from . import campaigns, db, example, manual, narrate, overlays, pipeline, policy, strategy, youtube
+from . import campaigns, checks, db, example, hooks, manual, narrate, overlays, pipeline, policy, strategy, youtube
 from .config import Settings
 from .speech import VOICES
 
@@ -52,7 +54,7 @@ log = logging.getLogger(__name__)
 MEDIA_RE = re.compile(r"^/media/([0-9a-f]{32})\.mp4$")
 CLIP_RE = re.compile(r"^/clip/(\d+)$")
 # where a form may send you afterwards: this site's own pages only ("/\\evil.com" would leave it)
-SAFE_BACK_RE = re.compile(r"^/(?:clip/\d+)?(?:#[a-z-]+)?$")
+SAFE_BACK_RE = re.compile(r"^/(?:clip/\d+|quick)?(?:#[a-z-]+)?$")
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 DIMENSIONS = {"music": "Music", "campaign": "Campaign", "topic": "Topic", "format": "Format", "length": "Clip length",
               "title_style": "Title style", "post_hour": "Posting time"}
@@ -136,9 +138,15 @@ video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.
   border:1px solid transparent; border-radius:14px; background:var(--tint); color:var(--text); }}
 .pick b {{ display:block; font-size:26px; line-height:1.3; }} .hide-file {{ position:absolute; width:1px !important; min-width:0; height:1px; padding:0 !important; border:0; opacity:0; overflow:hidden; }}
 .hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
+.chip {{ display:inline-flex; align-items:center; gap:6px; margin:0; padding:10px 14px; border:1px solid var(--line); border-radius:22px; background:var(--field); font-weight:600; }}
+.chip:has(input:checked) {{ background:var(--tint); border-color:var(--accent); }} .chips {{ display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }}
+.nope {{ margin-top:8px; }} .nope > summary {{ list-style:none; text-align:center; border:1px solid var(--line); border-radius:12px; background:var(--field); padding:14px 18px; font-size:18px; font-weight:600; color:var(--text); }} .nope > summary::-webkit-details-marker {{ display:none; }}
+.heads-up {{ border:2px solid #d98200; border-radius:12px; padding:10px 14px; margin:10px 0; }} .heads-up ul {{ margin:6px 0 0; padding-left:20px; }}
+.hooks button {{ display:block; width:100%; text-align:left; margin-top:8px; font-size:17px; padding:12px 14px; }} .hooks button[aria-pressed=true] {{ background:var(--tint); border-color:var(--accent); }}
+.said {{ font-size:18px; line-height:1.45; border-left:4px solid var(--accent); padding:4px 0 4px 12px; margin:10px 0; white-space:pre-wrap; }}
 .pills, .ideas {{ display:flex; flex-wrap:wrap; gap:8px; }} .ideas {{ margin-bottom:8px; }}
 #sending {{ position:fixed; left:0; right:0; bottom:calc(66px + env(safe-area-inset-bottom)); z-index:9; text-align:center; padding:8px; font-weight:600; background:var(--accent); color:var(--on); }}
-#own-video .other, .typed, .typed .newone, .editone {{ margin-top:10px; }} #own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .options {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }} .options > * {{ text-align:center; margin:0; }} .nums button {{ min-width:58px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
+#own-video .other, .typed, .typed .newone, .editone {{ margin-top:10px; }} #own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .options {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }} .options > * {{ text-align:center; margin:0; }} .nums button {{ min-width:46px; padding-left:8px; padding-right:8px; }} .ownnum input {{ width:84px; font-size:16px; margin-left:8px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
 .pills button[aria-pressed=true], .ideas button[aria-pressed=true] {{ background:var(--accent); border-color:var(--accent); color:var(--on); }}
 button:disabled {{ opacity:.55; }}
 progress {{ width:100%; height:10px; accent-color:var(--accent); }} progress[hidden], select[hidden] {{ display:none; }}
@@ -496,7 +504,7 @@ function measure(files, form) {
 }
 function fits(form) {
   const files = form.file.files.length, asked = +form.count.value, shortest = parseInt(form.seconds.value || '15', 10);
-  const mixed = files > 1 && form.mode.value === 'combine', room = files ? mixed ? files : files > 1 ? 4 : footage ? Math.max(1, Math.floor(footage / shortest)) : 4 : 4;
+  const mixed = files > 1 && form.mode.value === 'combine', room = mixed ? files : files === 1 && footage ? Math.max(1, Math.floor(footage / shortest)) : Infinity;
   form.querySelector('.fits').textContent = asked <= room ? '' : mixed
     ? 'You picked ' + files + ' files, so I can make up to ' + room + ' different videos. Add more files for ' + asked + '.'
     : 'Your video is ' + Math.round(footage) + ' seconds long. That is enough for ' + (room === 1 ? '1 clip' : 'about ' + room + ' clips') + '. Choose a longer video for ' + asked + '.';
@@ -791,15 +799,33 @@ def _length_select(blank: str) -> str:
             + "".join(f'<option value="{k}">{v}</option>' for k, v in manual.LENGTH_CHOICES.items()) + '</select>')
 
 
-def _redo_form(clip_id: int, back: str = "/") -> str:
-    """Reject a clip but ask for a new version with your instructions (the video is kept for 3 days)."""
-    return (f'<details style="margin-top:8px"><summary>&#9998; Redo with changes</summary>'
-            f'<form method="post" action="/clip/redo"><input type="hidden" name="id" value="{clip_id}">'
-            f'<input type="hidden" name="back" value="{back}">'
-            f'<label>What should be different? <small>(this clip is deleted and a new one is made)</small></label>'
-            f'<textarea name="notes" rows="3" maxlength="1500" placeholder="Example: start at the funny part, '
-            f'no talking at the start"></textarea>{TALK}<label>Length</label>{_length_select("Keep the same length")}'
-            f'<button class="primary" style="margin-top:6px">Make a new version</button></form></details>')
+CLIP_WHY = ("Boring start", "Not exciting enough", "Wrong part of the video", "Hard to follow", "Too long", "Too short", "Looks bad")
+
+
+def _chips(names) -> str:
+    """What is wrong, to tap. All of it is optional: none ticked means it just isn't good enough."""
+    return '<div class="chips">' + "".join(
+        f'<label class="chip"><input type="checkbox" name="why" value="{html.escape(value)}"> {html.escape(text)}</label>' for value, text in names) + '</div>'
+
+
+def _reject_form(clip_id: int, back: str = "/") -> str:
+    """Turn a clip down: say why (or don't), then have a new one made or just delete it."""
+    return (f'<details class="nope"><summary>&#128078; Not good</summary><form method="post" action="/clip/redo">'
+            f'<input type="hidden" name="id" value="{clip_id}"><input type="hidden" name="back" value="{html.escape(back)}">'
+            f'<p style="margin:10px 0 0"><b>What is wrong with it?</b> <span class="muted">Tap any, or none. I learn from it.</span></p>{_chips((w, w) for w in CLIP_WHY)}'
+            f'<textarea name="notes" rows="2" maxlength="1500" placeholder="Or say what to change: start at the funny part"></textarea>{TALK}'
+            f'<label>Length of the new one</label>{_length_select("Keep the same length")}'
+            f'<button class="primary" {BIG}>&#128260; Make a new one</button>'
+            f'<button formaction="/review/reject" {BIG}>&#128465; Just delete it</button></form></details>')
+
+
+def _heads_up(c: dict) -> str:
+    """What the rule check found on a campaign clip. It warns; the owner decides."""
+    got = checks.info(c)
+    if got.get("problems"):
+        return ('<div class="heads-up" role="note"><b>&#9888;&#65039; Look at this before you post</b><ul>'
+                + "".join(f"<li>{html.escape(p)}</li>" for p in got["problems"]) + "</ul></div>")
+    return '<p class="good">&#10003; I checked it against the campaign\'s rules and found no problems.</p>' if got.get("looked") else ""
 
 
 def _short_rules(campaign) -> str:
@@ -878,7 +904,7 @@ def _why(c: dict) -> str:
 
 
 def _details_link(clip_id: int) -> str:
-    return f'<p style="margin:12px 0 0"><a href="/clip/{clip_id}">Caption, download and more</a></p>'
+    return f'<p style="margin:12px 0 0"><a class="button" href="/clip/{clip_id}">Change the hook, voice or caption</a></p>'
 
 
 def _link_step(p: dict, back: str) -> str:
@@ -940,12 +966,11 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
             f'<video class="fit" controls playsinline preload="metadata" '
             f'src="/media/{e(c["media_token"])}.mp4"></video>'
             f'<p style="margin:8px 0"><b>{e(c["title"])}</b>{_why(c)}</p>'
-            f'<div class="two"><form method="post" action="/review/reject" onsubmit="return confirm(\'Delete this clip?\')">'
-            f'<input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/">'
-            f'<button {BIG}>&#128078; Delete</button></form>'
+            + _heads_up(c) +
             f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
-            f'<input type="hidden" name="back" value="/"><button class="primary" {BIG}>&#128077; Post it</button></form></div>'
-            + _options(c, camps.get(c["campaign_id"])) + _redo_form(c["id"]) + _details_link(c["id"])))
+            f'<input type="hidden" name="back" value="/"><button class="primary" {BIG}>&#128077; Post it</button></form>'
+            + _reject_form(c["id"]) + _details_link(c["id"]) + _options(c, camps.get(c["campaign_id"]))
+            + (f'<p style="margin:14px 0 0"><a class="button" href="/quick">&#9889; Check all {len(waiting)} fast</a></p>' if len(waiting) > 1 else "")))
 
     # 3. A clip to post from the phone
     if ready:
@@ -1082,11 +1107,11 @@ def _own_video(conn, settings: Settings) -> str:
             ("&#128514;", "Funny", "Use the funny parts."), ("&#128293;", "Action", "Use the most action."),
             ("&#128558;", "Surprising", "Use the surprising parts."), ("&#128172;", "Best lines", "Use the best things said."))) + '</div>'
     nums = "".join(f'<button type="button" data-n="{n}" aria-pressed="{"true" if n == 2 else "false"}" onclick="howMany(this)">{n}</button>'
-                   for n in range(1, manual.MAX_VIDEOS + 1))
+                   for n in (1, 2, 3, 5, 10, 20))
     count = ('<label class="step">3. How many clips do you want?</label><div class="pills nums">' + nums + '</div>'
-             '<div class="fits bad" role="status"></div><select name="count" hidden>'
-             + "".join(f'<option value="{n}"{" selected" if n == 2 else ""}>{n}</option>' for n in range(1, manual.MAX_VIDEOS + 1))
-             + '</select>')
+             '<label class="ownnum">Or type a number <input type="number" name="count" inputmode="numeric" min="1" '
+             f'max="{manual.MAX_VIDEOS}" value="2" required oninput="syncButtons(this.form)"></label>'
+             '<div class="fits bad" role="status"></div>')
     review = ('<label style="margin-top:10px"><input type="checkbox" name="review" checked> Let me watch each clip before '
               'it can post</label>')
     seconds = '<label>Length</label>' + _length_select("Best (the engine decides)")
@@ -1494,6 +1519,41 @@ NARRATE_JS = """<script>
 </script>"""
 
 
+def _working(section: str, title: str, words: str) -> str:
+    return (f'<section id="{section}">{title}<p role="status">{words}&hellip; This takes about a minute. The page updates by itself.</p>'
+            f'<script>setTimeout(function () {{ location.replace(location.pathname + "#{section}"); location.reload(); }}, 5000);</script></section>')
+
+
+def _hook(conn, c: dict, camp, problem: str) -> str:
+    """The big words in the first 3 seconds: tap another one, type your own, or have new ones written."""
+    if not c["has_video"] or c["state"] not in ("waiting", "approved") or any(p["status"] == "posted" for p in c["posts"]):
+        return ""
+    e = html.escape
+    title = '<h2 style="font-size:20px;color:var(--text)">Hook: the big words at the start</h2>'
+    if not campaigns.hooks_allowed(camp):
+        return (f'<section id="hook">{title}<p>It is turned off for this campaign. If its rules allow your own words on the video, open the campaign and '
+                f'tick <b>Start with a big hook on the screen</b>. New clips will have it.</p>'
+                f'<a class="button" href="/?edit={e(quote(camp.id))}#campaign-form">Open the campaign</a></section>')
+    got = hooks.info(conn, c["id"])
+    if got["state"] in ("setting", "writing"):
+        return _working("hook", title, "Putting it on the clip" if got["state"] == "setting" else "Writing new ones")
+    if not hooks.can_change(conn, c["id"]):
+        return ""  # made before hooks could be changed
+    problem = problem or (got["message"] if got["state"] == "failed" else "")
+    now, hid = c["hook_text"] or "", f'<input type="hidden" name="id" value="{c["id"]}">'
+    choices = "".join(f'<button name="text" value="{e(o)}" aria-pressed="{"true" if o == now else "false"}">{"&#10003; " if o == now else ""}{e(o)}</button>'
+                      for o in dict.fromkeys(filter(None, [now, *got["options"]])))
+    return (f'<section id="hook">{title}<p class="muted">They show for 3 seconds. Tap the one you like best.</p>'
+            + (f'<p class="bad" role="alert">{e(problem)}</p>' if problem else "")
+            + f'<form method="post" action="/clip/hook" class="hooks">{hid}<input type="hidden" name="do" value="hook">{choices}</form>'
+            f'<form method="post" action="/clip/hook" style="margin-top:12px">{hid}<input type="hidden" name="do" value="hook"><label>Or type your own</label>'
+            f'<input type="text" name="text" maxlength="{hooks.MAX_HOOK}" required placeholder="3 to 5 words"><button style="margin-top:8px">Use mine</button></form>'
+            f'<details class="nope"><summary>&#128078; None of these</summary><form method="post" action="/clip/hook">{hid}<input type="hidden" name="do" value="hooks">'
+            f'<p style="margin:10px 0 0"><b>What is wrong with them?</b> <span class="muted">Tap any, or none.</span></p>{_chips((w, w) for w in hooks.WHY.values())}'
+            f'<textarea name="text" rows="2" maxlength="300" placeholder="Or say what you want"></textarea>'
+            f'<button class="primary" {BIG}>&#10024; Write 3 new ones</button></form></details></section>')
+
+
 def _narration(conn, c: dict, camp, problem: str) -> str:
     """On a clip that hasn't gone out yet: have a voice say something over it."""
     if not c["has_video"] or c["state"] not in ("waiting", "approved") or any(p["status"] == "posted" for p in c["posts"]):
@@ -1507,9 +1567,7 @@ def _narration(conn, c: dict, camp, problem: str) -> str:
                 '<b>A voice over the video is allowed</b> and save.</p>'
                 + (f'<a class="button" href="/?edit={e(quote(camp.id))}#campaign-form">Open the campaign</a>' if camp else "") + '</details>')
     if got["state"] in ("writing", "making"):
-        words = "Writing the words" if got["state"] == "writing" else "Adding the voice"
-        return (f'<section id="narration">{title}<p role="status">{words}&hellip; This takes about a minute. The page updates by itself.</p>'
-                '<script>setTimeout(function () { location.replace(location.pathname + "#narration"); location.reload(); }, 5000);</script></section>')
+        return _working("narration", title, "Writing the words" if got["state"] == "writing" else "Adding the voice")
     path = conn.execute("SELECT file_path FROM clips WHERE id = ?", (c["id"],)).fetchone()["file_path"]
     try:
         seconds = narrate.media.duration(Path(path))
@@ -1536,16 +1594,82 @@ def _narration(conn, c: dict, camp, problem: str) -> str:
         f'<label style="margin-top:10px"><input type="checkbox" name="words"{" checked" if got["words"] else ""}> Show the words on the clip</label>'
         f'<button class="primary" name="do" value="make" {BIG}>{"Change it" if done else "Add it to the clip"}</button></form>')
     alert = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
+    hid = f'<input type="hidden" name="id" value="{c["id"]}">'
+
+    def no(summary: str, ask: str, button: str, skip: tuple = ()) -> str:
+        return (f'<details class="nope"><summary>&#128078; {summary}</summary><form method="post" action="/clip/narrate">{hid}'
+                f'<p style="margin:10px 0 0"><b>{ask}</b> <span class="muted">Tap any, or none.</span></p>{_chips((k, w) for k, w in narrate.WHY.items() if k not in skip)}'
+                f'<textarea name="notes" rows="2" maxlength="300" placeholder="Or say what to change"></textarea>'
+                f'<button class="primary" name="do" value="reject" {BIG}>{button}</button></form></details>')
+    if got["state"] == "written" and got["fresh"] and got["script"]:
+        return (f'<section id="narration">{title}<p><b>Here is what I would say. Do you like it?</b></p><div class="said">{e(got["script"])}</div>{alert}'
+                f'<form method="post" action="/clip/narrate">{hid}<input type="hidden" name="voice" value="{next(iter(VOICES)) if mine else voice}">'
+                f'<input type="hidden" name="words" value="on"><input type="hidden" name="notes" value="{e(got["script"])}">'
+                f'<button class="primary" name="do" value="make" {BIG}>&#128077; Yes, add this voice</button></form>'
+                + no("No, write another", "Why not?", "&#10024; Write a new one", ("voice",)) +
+                f'<details style="margin-top:12px"{" open" if problem else ""}><summary>&#9998; Change the words or pick another voice</summary>{form}</details></section>' + NARRATE_JS)
     if done:
         off = (f'<form method="post" action="/clip/narrate" style="margin-top:8px"><input type="hidden" name="id" value="{c["id"]}">'
                '<button name="do" value="off">Take it off</button></form>')
-        return (f'<section id="narration">{title}<p class="good">The voice is on. Play the clip above to hear it.</p>{label}{alert}'
-                f'<details{" open" if problem else ""}><summary>Change it</summary>{form}</details>{off}</section>' + NARRATE_JS)
+        decide = "" if got["ok"] else (
+            f'<p><b>Do you like how it sounds?</b></p><form method="post" action="/clip/narrate">{hid}<button class="primary" name="do" value="keep" {BIG}>&#128077; Keep it</button></form>'
+            + (no("No, make a new one", "Why not?", "&#128260; Make a new one") if not mine else ""))
+        return (f'<section id="narration">{title}<p class="good">The voice is on. Play the clip above to hear it.</p>{label}{alert}{decide}'
+                f'<details style="margin-top:12px"{" open" if problem else ""}><summary>&#9998; Change it myself</summary>{form}</details>{off}</section>' + NARRATE_JS)
     return (f'<details class="fold" id="narration"{" open" if problem or got["state"] else ""}><summary>&#127908; Add narration</summary>'
-            f'{alert}{form}</details>' + NARRATE_JS)
+            f'{alert}{"" if problem or not got["message"] else "<p><b>" + e(got["message"]) + "</b></p>"}{form}</details>' + NARRATE_JS)
 
 
-def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "") -> str | None:
+QUICK_JS = """<script>
+(function () {
+  var see = new IntersectionObserver(function (all) { all.forEach(function (one) {
+    var v = one.target;
+    if (one.isIntersecting && !v.src) { v.src = v.dataset.src; } else if (!one.isIntersecting && !v.paused) { v.pause(); } }); }, {rootMargin: '400px'});
+  document.querySelectorAll('video[data-src]').forEach(function (v) { see.observe(v); });
+  function left() {
+    var n = document.querySelectorAll('.one').length;
+    document.getElementById('left').textContent = n ? n + (n === 1 ? ' clip' : ' clips') + ' left to check' : 'All done!';
+    document.getElementById('done').hidden = n > 0;
+  }
+  document.addEventListener('submit', function (ev) {
+    var form = ev.target, card = form.closest('.one'), btn = ev.submitter; if (!card) return;
+    ev.preventDefault();
+    var to = btn && btn.getAttribute('formaction') || form.getAttribute('action'), say = card.querySelector('.say');
+    card.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+    fetch(to, {method: 'POST', body: new URLSearchParams(new FormData(form))}).then(function (r) {
+      if (!r.ok) throw 0;
+      var told = new URL(r.url).searchParams.get('notice') || '';
+      if (to === '/clip/redo' && told.indexOf('Got it') !== 0) { throw told || 'That did not work. Try again.'; }
+      var note = document.createElement('p'); note.className = 'good';
+      note.textContent = to === '/review/approve' ? '\\u2713 Kept. It is on Home, ready to post.' : to === '/clip/redo' ? 'A new one is being made.' : 'Deleted.';
+      card.replaceWith(note); left();
+    }).catch(function (err) {
+      say.textContent = typeof err === 'string' ? err : 'No connection. Try again.';
+      card.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+    });
+  });
+  left();
+})();
+</script>"""
+
+
+def _quick_page(conn, settings: Settings) -> str:
+    """Every clip waiting for a decision, one under the other, so many can be kept or turned down quickly."""
+    e, names = html.escape, {c.id: c.name for c in campaigns.load(settings.data_dir)}
+    cards = "".join(
+        f'<section class="one"><video class="fit" controls playsinline preload="metadata" data-src="/media/{e(c["media_token"] or "")}.mp4#t=0.1"></video>'
+        f'<p style="margin:8px 0"><b>{e(c["title"])}</b><br><span class="muted">{e(names.get(c["campaign_id"], ""))} &middot; {c["seconds"]:.0f} seconds</span></p>'
+        f'{_heads_up(c)}<p class="bad say" role="alert"></p>'
+        f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/quick">'
+        f'<button class="primary" {BIG}>&#128077; Keep it</button></form>{_reject_form(c["id"], "/quick")}'
+        f'<p style="margin:10px 0 0"><a href="/clip/{c["id"]}" target="_blank" rel="noopener">Change the hook, voice or caption</a></p></section>'
+        for c in pipeline.awaiting_review(conn))
+    return CLIP_PAGE.replace("{title}", "Check your clips").replace("{body}", (
+        '<p><a href="/">&larr; Home</a></p><h1>Check your clips</h1><p id="left" role="status" style="font-weight:700"></p>' + cards
+        + '<p id="done" hidden><a class="button primary" href="/">Go to Home to post them</a></p>' + QUICK_JS + VOICE_JS))
+
+
+def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "", where_: str = "") -> str | None:
     """The page of one clip: the video, its caption, where it goes, and what you can do with it."""
     c = pipeline.clip_detail(conn, clip_id)
     if c is None:
@@ -1584,13 +1708,11 @@ def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "") -> str
         times = "".join(f'<label>{e(PLATFORM_NAMES.get(p, p))} posts at <small>(Eastern time)</small></label>'
                         + _time_box("at", first) for p in platforms if p in auto)
         decide = (
-            f'<section><h2 style="font-size:20px;color:var(--text)">Do you want to post this clip?</h2>{_why(c)}<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
+            f'<section><h2 style="font-size:20px;color:var(--text)">Do you want to post this clip?</h2>{_why(c)}{_heads_up(c)}<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
             f'<input type="hidden" name="choose" value="1"><input type="hidden" name="back" value="/clip/{c["id"]}">'
             f'<div class="checks"><b>Post to:</b> {_platform_checks(platforms)}</div>{times}'
             f'<div class="row" style="margin-top:8px"><button class="primary" {BIG}>&#128077; Yes, post it</button></div></form>'
-            f'<form method="post" action="/review/reject" onsubmit="return confirm(\'Delete this clip?\')">'
-            f'<input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/#clips">'
-            f'<button {BIG}>&#128078; No, delete it</button></form>{_redo_form(c["id"], back="/")}</section>')
+            f'{_reject_form(c["id"], back="/#clips")}</section>')
     if c["state"] == "approved":
         actions.append(_delete_form(c["id"], back="/#clips"))
     posting = _posting_tools(c, camp)
@@ -1610,7 +1732,7 @@ def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "") -> str
     return (CLIP_PAGE.replace("{title}", e(c["title"])).replace("{body}", (
         f'<p><a href="/#clips">&larr; Back to Your clips</a></p><h1>{e(c["title"])}</h1>'
         f'<div class="muted">{e(name)} &middot; {_clip_meta(c)}</div>'
-        f'<section>{video}</section>{_narration(conn, c, camp, problem)}{decide}'
+        f'<section>{video}</section>{"" if review else _heads_up(c)}{_hook(conn, c, camp, problem if "hook" in where_ else "")}{_narration(conn, c, camp, problem if "hook" not in where_ else "")}{decide}'
         # Post it shows the caption with a Copy button, so it isn't repeated above it
         + ("" if posting else f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>')
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
@@ -1771,9 +1893,9 @@ def _settings(conn, settings: Settings) -> str:
         f'straight to posting.</div>'
         f'<form method="post" action="/settings/review" style="margin-top:8px"><button>'
         f'{"Turn off" if review_on else "Turn on"}</button></form></div>'
-        f'<div class="card"><b>Gradual start:</b> {"on" if ramp_on else "off"} &middot; up to {limit} clips today'
-        f'<div class="muted">Protects new accounts from looking like spam: 4 clips a day in week 1, '
-        f'then {settings.max_clips_per_day}.</div>'
+        f'<div class="card"><b>Gradual start:</b> {"on" if ramp_on else "off"} &middot; up to {limit} automatic clips today'
+        f'<div class="muted">Only for clips the app makes by itself from a creator\'s channel: 4 a day in week 1, '
+        f'then {settings.max_clips_per_day}. Videos you add have no daily limit.</div>'
         f'<form method="post" action="/settings/ramp" style="margin-top:8px"><button>'
         f'{"Turn off" if ramp_on else "Turn on"}</button></form></div>'
         f'<details class="card"><summary>YouTube view counts (optional)</summary>{_youtube_card(conn, settings)}</details>')
@@ -1945,13 +2067,22 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     return self._send(200, status_page(conn, settings).encode())
                 finally:
                     conn.close()
+            if url.path == "/quick":
+                if not self._authorized():
+                    return self._deny()
+                conn = db.connect(settings.db_path)
+                try:
+                    return self._send(200, _quick_page(conn, settings).encode())
+                finally:
+                    conn.close()
             clip = CLIP_RE.match(url.path)
             if clip:
                 if not self._authorized():
                     return self._deny()
                 conn = db.connect(settings.db_path)
                 try:
-                    page = _clip_page(conn, settings, int(clip.group(1)), parse_qs(url.query).get("problem", [""])[0][:300])
+                    page = _clip_page(conn, settings, int(clip.group(1)), parse_qs(url.query).get("problem", [""])[0][:300],
+                                      parse_qs(url.query).get("at", [""])[0])
                 finally:
                     conn.close()
                 if page is None:
@@ -2178,13 +2309,18 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 elif self.path == "/clip/delete":
                     pipeline.delete_clip(conn, int(self._form().get("id", ["0"])[0] or 0))
                 elif self.path == "/clip/narrate":
-                    form = {k: v[0] for k, v in self._form().items()}
+                    raw = self._form()
+                    form = {k: v[0] for k, v in raw.items()}
                     clip_id, do = int(form.get("id", "0") or 0), form.get("do", "")
                     problem = ""
                     try:
                         if do == "off":
                             narrate.take_off(conn, settings, clip_id)
-                        elif do == "write" and not os.environ.get("ANTHROPIC_API_KEY"):
+                        elif do == "keep":
+                            narrate.keep(conn, clip_id)
+                        elif do == "reject" and (os.environ.get("ANTHROPIC_API_KEY") or raw.get("why") == ["voice"]):
+                            narrate.reject(conn, settings, clip_id, raw.get("why", []), form.get("notes", ""))
+                        elif do in ("write", "reject") and not os.environ.get("ANTHROPIC_API_KEY"):
                             problem = "Add your Claude API key first, or write the words yourself."
                         else:
                             narrate.ask(conn, settings, clip_id, "write" if do == "write" else "make", form.get("notes", ""),
@@ -2192,15 +2328,31 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     except narrate.NarrationError as exc:
                         problem = str(exc)
                     return self._redirect(f"/clip/{clip_id}" + (f"?{urlencode({'problem': problem})}" if problem else "") + "#narration")
+                elif self.path == "/clip/hook":
+                    raw = self._form()
+                    clip_id, do = int(raw.get("id", ["0"])[0] or 0), raw.get("do", [""])[0]
+                    problem = ""
+                    try:
+                        if do == "hooks" and not os.environ.get("ANTHROPIC_API_KEY"):
+                            problem = "Add your Claude API key first, or type your own words."
+                        else:
+                            hooks.ask(conn, settings, clip_id, "hooks" if do == "hooks" else "hook", raw.get("text", [""])[0], raw.get("why", []))
+                    except narrate.NarrationError as exc:
+                        problem = str(exc)
+                    return self._redirect(f"/clip/{clip_id}" + (f"?{urlencode({'problem': problem, 'at': 'hook'})}" if problem else "") + "#hook")
                 elif self.path == "/clip/redo":
                     form = self._form()
-                    note = pipeline.redo(conn, int(form.get("id", ["0"])[0] or 0), form.get("notes", [""])[0],
+                    said = ". ".join([*form.get("why", []), *filter(str.strip, form.get("notes", []))])
+                    if not said and not form.get("seconds", [""])[0]:
+                        said = narrate.NOT_GOOD + ". Make a better one"
+                    note = pipeline.redo(conn, int(form.get("id", ["0"])[0] or 0), said,
                                          form.get("seconds", [""])[0])
                     if note.startswith("Got it"):
                         note = start_now(conn, settings, note)
                     return self._redirect("/?" + urlencode({"notice": note}))
                 elif self.path == "/review/reject":
-                    pipeline.reject(conn, int(self._form().get("id", ["0"])[0] or 0))
+                    form = self._form()
+                    pipeline.reject(conn, int(form.get("id", ["0"])[0] or 0), ". ".join([*form.get("why", []), *filter(str.strip, form.get("notes", []))]))
                 elif self.path == "/understand":
                     names = {c.id: c.name for c in campaigns.live(campaigns.load(settings.data_dir)) + [campaigns.OWN]}
                     got = manual.understand(self._form().get("text", [""])[0], names)

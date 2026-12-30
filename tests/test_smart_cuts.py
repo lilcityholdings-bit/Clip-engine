@@ -19,7 +19,7 @@ RING = {"ring": "Ring Drone", "wow": "WoW Forever", "_own": "My own clips (no ca
     ("make me a 30 second clip", 1, "25-35", ""),
     ("I want a couple of short clips from this for WoW forever please", 2, "", "wow"),
     ("cut out the first 10 seconds and start at 45 seconds", 0, "", ""),  # places in the video, not lengths
-    ("give me 9 funny clips, half a minute long", 4, "25-35", ""),  # never more than 4 from one video
+    ("give me 9 funny clips, half a minute long", 9, "25-35", ""),
     ("two clips between 10 and 20 seconds, one minute in there is a goal", 2, "10-20", ""),
     ("a minute long clip of my own videos", 0, "35-58", "_own"),
     ("just get the part where he falls", 0, "", ""),

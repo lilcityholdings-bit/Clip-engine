@@ -28,6 +28,9 @@ FASTEST = 1.2  # a script that is a little too long is read this much faster at 
 MAX_SCRIPT = 1200
 MAX_RECORDING_MB = 30
 STUCK_SEC = 15 * 60
+NOT_GOOD = "It is just not good enough"
+WHY = {"start": "The start is boring", "dull": "Not exciting enough", "untrue": "Something isn't true",
+       "match": "Doesn't match the video", "long": "Too long", "voice": "I don't like the voice"}
 OPEN = ("review", "ready", "queued")  # nothing has gone out yet
 
 
@@ -36,9 +39,11 @@ class NarrationError(ValueError):
 
 
 def info(conn: sqlite3.Connection, clip_id: int) -> dict:
-    """{"state": "", "writing", "making", "written", "done" or "failed", "script", "voice", "words", "message"}"""
+    """{"state": "", "writing", "making", "written", "done" or "failed", "script", "voice", "words", "message",
+    "fresh": Claude wrote these words and the owner hasn't said yes or no, "ok": the owner kept the voice, "rejected": [{"script", "why"}]}"""
     row = conn.execute("SELECT narration FROM clips WHERE id = ?", (clip_id,)).fetchone()
-    got = {"state": "", "script": "", "voice": "", "words": True, "message": "", **json.loads(row["narration"] or "{}")} if row else {}
+    got = {"state": "", "script": "", "voice": "", "words": True, "message": "", "fresh": False, "ok": False, "rejected": [],
+           **json.loads(row["narration"] or "{}")} if row else {}
     if got and got["state"] in ("writing", "making") and time.time() - got.get("at", 0) > STUCK_SEC:
         got.update(state="failed", message="That stopped before it finished. Try again.")
     return got
@@ -49,6 +54,35 @@ def _set(conn: sqlite3.Connection, clip_id: int, **changes) -> dict:
     conn.execute("UPDATE clips SET narration = ? WHERE id = ?", (json.dumps(new), clip_id))
     conn.commit()
     return new
+
+
+def busy(conn: sqlite3.Connection, clip_id: int) -> bool:
+    """One change at a time: a voice and a hook both make the clip's file again."""
+    from . import hooks
+    return info(conn, clip_id)["state"] in ("writing", "making") or hooks.info(conn, clip_id)["state"] in ("setting", "writing")
+
+
+def lessons(conn: sqlite3.Connection, clip_id: int) -> list[str]:
+    """What the owner disliked in the narration of other clips, newest first."""
+    rows = conn.execute("SELECT narration FROM clips WHERE id != ? AND narration LIKE '%\"why\"%' ORDER BY id DESC LIMIT 10", (clip_id,))
+    return list(dict.fromkeys(r["why"] for row in rows for r in reversed(json.loads(row[0]).get("rejected", []))))[:6]
+
+
+def stills(video: Path, work: Path, times: list[float]) -> list[tuple[float, bytes]]:
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        return [(t, media.frame_at(video, work / "look.jpg", t)) for t in times]
+    finally:
+        for left in work.iterdir():
+            left.unlink()
+        work.rmdir()
+
+
+def trouble_words(exc: BaseException) -> str:
+    from . import ai
+    known = ai.trouble(exc)
+    message = known[1].split(" Your video")[0] if known else "That didn't work. Try again in a minute."
+    return message.replace(", then tap Try again", "").replace(" I'll try again by myself in about an hour.", " Try again in a few minutes.")
 
 
 def _clip(conn: sqlite3.Connection, clip_id: int) -> sqlite3.Row:
@@ -113,7 +147,7 @@ def ask(conn: sqlite3.Connection, settings: Settings, clip_id: int, what: str, s
     row = _clip(conn, clip_id)
     if not allowed(_campaign(settings, row["campaign_id"])):
         raise NarrationError("Narration is off for this campaign.")
-    if info(conn, clip_id)["state"] in ("writing", "making"):
+    if busy(conn, clip_id):
         raise NarrationError("I'm still working on this one. Give it a minute.")
     script = clean_script(script)
     if what == "make":
@@ -124,9 +158,36 @@ def ask(conn: sqlite3.Connection, settings: Settings, clip_id: int, what: str, s
             raise NarrationError("Choose a voice.")
         elif not re.search(r"\w", script):
             raise NarrationError("Write what the voice should say first, or tap Write it for me.")
-    _set(conn, clip_id, state="writing" if what == "write" else "making", script=script, words=words, message="",
+    _set(conn, clip_id, state="writing" if what == "write" else "making", script=script, words=words, message="", fresh=False, ok=False,
          **({"voice": voice} if voice else {}))
     (start or _start)(clip_id, what)
+
+
+def keep(conn: sqlite3.Connection, clip_id: int) -> None:
+    if info(conn, clip_id)["state"] == "done":
+        _set(conn, clip_id, ok=True)
+
+
+def reject(conn: sqlite3.Connection, settings: Settings, clip_id: int, why: list[str], more: str = "", start=None) -> None:
+    """The owner turned the words or the voice down. New words are written with their reason in mind; if only the voice is
+    wrong, the words stay and another voice can be picked. No reason given just means: not good enough."""
+    row = _clip(conn, clip_id)
+    if not allowed(_campaign(settings, row["campaign_id"])):
+        raise NarrationError("Narration is off for this campaign.")
+    if busy(conn, clip_id):
+        raise NarrationError("I'm still working on this one. Give it a minute.")
+    got, more = info(conn, clip_id), clean_script(more)[:300]
+    why = [w for w in why if w in WHY]
+    take_off(conn, settings, clip_id)
+    if got["voice"] == ME or (why == ["voice"] and not more):
+        _set(conn, clip_id, state="written", fresh=False, ok=False, message=(
+            "Your voice is off the clip. Record it again when you are ready." if got["voice"] == ME else
+            "Pick another voice below, then add it again."))
+        return
+    reason = "; ".join([*(WHY[w] for w in why if w != "voice"), *([more] if more else [])]) or NOT_GOOD
+    _set(conn, clip_id, state="writing", script="", fresh=False, ok=False, message="",
+         rejected=[*got["rejected"], *([{"script": got["script"], "why": reason}] if got["script"] else [])][-5:])
+    (start or _start)(clip_id, "write")
 
 
 def _start(clip_id: int, what: str) -> None:
@@ -139,18 +200,17 @@ def run(conn: sqlite3.Connection, settings: Settings, clip_id: int, what: str, c
     """Do what was asked and note how it went. Never raises."""
     try:
         if what == "write":
-            _set(conn, clip_id, script=_write(conn, settings, clip_id, claude), state="written")
+            _set(conn, clip_id, script=_write(conn, settings, clip_id, claude), state="written", fresh=True)
         else:
             _make(conn, settings, clip_id)
+            from . import checks
+            checks.run(conn, settings, clip_id)
         return True
     except NarrationError as exc:
         message = str(exc)
     except Exception as exc:
         log.exception("narration of clip %s failed", clip_id)
-        from . import ai
-        known = ai.trouble(exc) if what == "write" else None
-        message = known[1].split(" Your video")[0] if known else "That didn't work. Try again in a minute."
-        message = message.replace(", then tap Try again", "").replace(" I'll try again by myself in about an hour.", " Try again in a few minutes.")
+        message = trouble_words(exc) if what == "write" else "That didn't work. Try again in a minute."
     _set(conn, clip_id, state="failed", message=message)
     return False
 
@@ -164,17 +224,11 @@ def _write(conn: sqlite3.Connection, settings: Settings, clip_id: int, claude) -
         claude = anthropic.Anthropic()
     video, work = Path(row["plain_path"] or row["file_path"]), settings.work_dir / f"narrate{clip_id}"
     seconds = media.duration(video)
-    work.mkdir(parents=True, exist_ok=True)
-    try:
-        times = [seconds * (n + 0.5) / 8 for n in range(8)]
-        frames = [(t, media.frame_at(video, work / "look.jpg", t)) for t in times]
-    finally:
-        for left in work.iterdir():
-            left.unlink()
-        work.rmdir()
+    frames = stills(video, work, [seconds * (n + 0.5) / 8 for n in range(8)])
+    got = info(conn, clip_id)
     about = "; ".join(x for x in (campaign.label, campaign.niche, campaign.rules) if x) if campaign else ""
-    script = clean_script(ai.write_narration(claude, frames, seconds, word_limit(seconds), about, row["title"], info(conn, clip_id)["script"],
-                                             row["hook_text"] or ""))
+    script = clean_script(ai.write_narration(claude, frames, seconds, word_limit(seconds), about, row["title"], got["script"],
+                                             row["hook_text"] or "", got["rejected"], lessons(conn, clip_id)))
     if not script:
         raise NarrationError("I couldn't think of anything true to say about this one. Write it yourself, or tell me what it is about.")
     return script
@@ -236,12 +290,12 @@ def _make(conn: sqlite3.Connection, settings: Settings, clip_id: int) -> None:
 
 def take_off(conn: sqlite3.Connection, settings: Settings, clip_id: int) -> None:
     row = _clip(conn, clip_id)
-    if info(conn, clip_id)["state"] in ("writing", "making"):
+    if busy(conn, clip_id):
         raise NarrationError("I'm still working on this one. Give it a minute.")
     if row["plain_path"]:
         plain = Path(row["plain_path"])
         conn.execute("UPDATE clips SET file_path = ?, media_token = ?, plain_path = NULL WHERE id = ?", (str(plain), plain.stem, clip_id))
-        _set(conn, clip_id, state="written", message="")
+        _set(conn, clip_id, state="written", message="", fresh=False, ok=False)
         Path(row["file_path"]).unlink(missing_ok=True)
 
 
@@ -251,7 +305,8 @@ def forget(conn: sqlite3.Connection, settings_clips: Path, clip_id: int) -> None
     if row and row["plain_path"]:
         Path(row["plain_path"]).unlink(missing_ok=True)
         conn.execute("UPDATE clips SET plain_path = NULL WHERE id = ?", (clip_id,))
-    (settings_clips / f"voice-{clip_id}.rec").unlink(missing_ok=True)
+    for name in (f"voice-{clip_id}.rec", f"head-{clip_id}.mp4"):
+        (settings_clips / name).unlink(missing_ok=True)
 
 
 def computer_voice(got: dict) -> bool:

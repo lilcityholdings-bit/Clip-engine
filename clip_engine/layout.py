@@ -10,6 +10,9 @@ Three layouts, best first:
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# The soft background behind a picture that does not fill the screen. Blurred small, then enlarged: looks the same, far less work.
+BLUR = "scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=5:5,scale=1080:1920:flags=bicubic,setsar=1"
+
 SAMPLES_PER_SEC = 2
 MAX_SAMPLES = 120
 MIN_SEGMENT_SEC = 1.0      # shorter camera "shots" are merged into their neighbour
@@ -153,6 +156,6 @@ def filter_graph(layout: Layout, width: int, height: int, subs: str) -> str:
         return (f"[0:v]split=2[a][b];[a]{region(layout.left, layout.left_y)},scale=1080:960,setsar=1[top];"
                 f"[b]{region(layout.right, layout.right_y)},scale=1080:960,setsar=1[bot];"
                 f"[top][bot]vstack,subtitles={subs}[v]")
-    return ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg];"
+    return (f"[0:v]{BLUR}[bg];"
             "[0:v]scale=1080:-2[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2,subtitles={subs}[v]")

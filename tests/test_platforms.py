@@ -428,7 +428,7 @@ def test_approve_all(server, tmp_path):
 def test_settings_switches(server, tmp_path):
     base, conn = server
     page = _get(base + "/", "s3cret").read().decode()
-    assert "Review clips before posting:</b> <span class=good>on" in page and "up to 4 clips today" in page
+    assert "Review clips before posting:</b> <span class=good>on" in page and "up to 4 automatic clips today" in page
     _get(base + "/settings/review", "s3cret", data=b"")
     _get(base + "/settings/ramp", "s3cret", data=b"")
     fresh = db.connect(tmp_path / "clip_engine.db")

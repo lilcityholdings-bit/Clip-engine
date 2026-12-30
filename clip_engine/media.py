@@ -207,6 +207,36 @@ def duration(video: Path) -> float:
     return float(out)
 
 
+def fps(video: Path) -> float:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0",
+                          str(video)], capture_output=True, text=True, check=True).stdout.strip().split(",")[0]
+    top, _, under = out.partition("/")
+    return float(top) / float(under or 1) if float(under or 1) else 0.0
+
+
+def is_silent(video: Path) -> bool:
+    """No sound track, or one with nothing on it."""
+    if not has_audio(video):
+        return True
+    said = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                          capture_output=True, text=True).stderr
+    peak = re.search(r"max_volume: (-?[\d.]+|-inf) dB", said)
+    return bool(peak) and float(peak[1]) < -60
+
+
+def swap_hook(video: Path, head: Path, out: Path, words: str, top: int, high: int) -> None:
+    """Put other opening words on a finished clip. head: its first seconds without a hook."""
+    subs = out.with_suffix(".ass")
+    subs.write_text(words, encoding="utf-8")
+    try:
+        _run(["ffmpeg", "-y", "-v", "error", "-i", str(video.resolve()), "-i", str(head.resolve()), "-filter_complex",
+              f"[1:v]subtitles={subs.name}:fontsdir={FONTS},crop=iw:{high}:0:{top}[strip];"
+              f"[0:v][strip]overlay=0:{top}:enable='lt(t,{HOOK_SECONDS + 0.05})':eof_action=pass[v]", "-map", "[v]", "-map", "0:a?", "-c:a", "copy",
+              "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out.name], cwd=out.parent)
+    finally:
+        subs.unlink(missing_ok=True)
+
+
 def _dimensions(video: Path) -> tuple[int, int]:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
@@ -315,12 +345,12 @@ def motion(video: Path, seconds: float = 0) -> list[float]:
     return out
 
 
-def join_spans(video: Path, out: Path, spans: list[tuple[float, float]]) -> Path:
+def join_spans(video: Path, out: Path, spans: list[tuple[float, float]], rate: int = 30) -> Path:
     """Copy only the given parts of the video, back to back (used to cut long pauses out of a talking clip)."""
     base = spans[0][0]
     keep = "+".join(f"between(t,{a - base:.3f},{b - base:.3f})" for a, b in spans)
     _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{base:.3f}", "-i", str(video), "-t", f"{spans[-1][1] - base:.3f}",
-          "-vf", f"fps=30,select='{keep}',setpts=N/30/TB", "-af", f"asetpts=PTS-STARTPTS,aselect='{keep}',asetpts=N/SR/TB",
+          "-vf", f"fps={rate},select='{keep}',setpts=N/{rate}/TB", "-af", f"asetpts=PTS-STARTPTS,aselect='{keep}',asetpts=N/SR/TB",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-b:a", "192k", str(out)])
     return out
 
@@ -331,7 +361,17 @@ def has_audio(video: Path) -> bool:
     return bool(out.strip())
 
 
-def render(video: Path, out: Path, start: float, end: float, fmt: str, captions: str,
+def render(video: Path, out: Path, start: float, end: float, fmt: str, captions: str, *rest, **how) -> Path:
+    """One finished clip. See _render for the rest of what it takes."""
+    return _render(video, out, start, end, fmt, captions, *rest, **how)
+
+
+def render_head(video: Path, out: Path, start: float, end: float, captions: str, **how) -> Path:
+    """A finished Short's first seconds, made the same way but without its hook, so another hook can go on later."""
+    return _render(video, out, start, end, "short", captions, **how)
+
+
+def _render(video: Path, out: Path, start: float, end: float, fmt: str, captions: str,
            frame: layout.Layout | None = None, music: Path | None = None, grade: str = "", over: list[dict] | None = None) -> Path:
     """Cut [start, end] and format it.
 
@@ -412,31 +452,31 @@ def plan_pieces(pieces: list[tuple[bool, float]], budget: float = COMPILATION_DE
     return want
 
 
-_FIT = ("split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg];"
+_FIT = (f"split[a][b];[a]{layout.BLUR}[bg];"
         "[b]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
-_VIDEO_ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", "30"]
+_VIDEO_ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
 _AUDIO_ENCODE = ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
 
 
-def _segment(src: Path, out: Path, seconds: float, photo: bool, index: int, audio: bool) -> None:
-    """One piece as a 1080x1920, 30 fps clip: a photo with a slow zoom, or the start of a video, on a blurred fill."""
+def _segment(src: Path, out: Path, seconds: float, photo: bool, index: int, audio: bool, rate: int = 30) -> None:
+    """One piece as a 1080x1920 clip: a photo with a slow zoom, or the start of a video, on a blurred fill."""
     silent = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
     if photo:
-        frames = max(1, round(seconds * 30))
+        frames = max(1, round(seconds * rate))
         zoom = (f"min(1+0.10*on/{frames},1.10)" if index % 2 == 0 else f"max(1.10-0.10*on/{frames},1.0)")
         # blown up first so the zoom steps are sub-pixel and don't shimmer
         graph = (f"[0:v]{_FIT},scale=2160:3840,zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                 f":d={frames}:s=1080x1920:fps=30,format=yuv420p,setsar=1[v]")
+                 f":d={frames}:s=1080x1920:fps={rate},format=yuv420p,setsar=1[v]")
         inputs, audio_map = ["-i", str(src), *silent], ["-map", "1:a"]
     else:
-        graph = f"[0:v]fps=30,{_FIT},format=yuv420p,setsar=1[v]"
+        graph = f"[0:v]fps={rate},{_FIT},format=yuv420p,setsar=1[v]"
         if has_audio(src):
             graph += ";[0:a]aresample=48000,aformat=channel_layouts=stereo,apad[a]"
             inputs, audio_map = ["-i", str(src)], ["-map", "[a]"]
         else:
             inputs, audio_map = ["-i", str(src), *silent], ["-map", "1:a"]
     _run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", graph, "-map", "[v]",
-          *(audio_map if audio else []), "-t", f"{seconds:.2f}", *_VIDEO_ENCODE, *(_AUDIO_ENCODE if audio else []),
+          *(audio_map if audio else []), "-t", f"{seconds:.2f}", *_VIDEO_ENCODE, "-r", str(rate), *(_AUDIO_ENCODE if audio else []),
           "-movflags", "+faststart", str(out)])
 
 
@@ -456,7 +496,7 @@ def frame_at(src: Path, out: Path, at: float) -> bytes:
 
 
 def assemble(pieces: list[Path], out: Path, work: Path, budget: float = COMPILATION_DEFAULT_SEC,
-             audio: bool | None = None) -> Path:
+             audio: bool | None = None, rate: int = 30) -> Path:
     """Join videos and photos, in the order given, into one 1080x1920 video of 15 to `budget` seconds (30 or 59).
 
     Every piece is framed the same way (fitted over a blurred copy of itself), photos slowly zoom,
@@ -474,7 +514,7 @@ def assemble(pieces: list[Path], out: Path, work: Path, budget: float = COMPILAT
     segments = []
     for i, (piece, photo, seconds) in enumerate(zip(pieces, kinds, plan)):
         seg = work / f"seg{i:02d}.mp4"
-        _segment(piece, seg, seconds, photo, i, audio)
+        _segment(piece, seg, seconds, photo, i, audio, rate)
         segments.append(seg)
     listing = work / "list.txt"
     listing.write_text("".join(f"file '{s.name}'\n" for s in segments), encoding="utf-8")
@@ -484,7 +524,7 @@ def assemble(pieces: list[Path], out: Path, work: Path, budget: float = COMPILAT
 
 
 def assemble_many(groups: list[list[Path]], out: Path, work: Path,
-                  budget: float = COMPILATION_DEFAULT_SEC) -> tuple[Path, list[tuple[float, float]]]:
+                  budget: float = COMPILATION_DEFAULT_SEC, rate: int = 30) -> tuple[Path, list[tuple[float, float]]]:
     """Several different videos at once. Each group of pieces is assembled by itself (15 to `budget` seconds) and
     the finished videos are joined into one long working file. Returns that file and each video's (start, end)
     inside it, so every video can be cut out and posted on its own."""
@@ -492,7 +532,7 @@ def assemble_many(groups: list[list[Path]], out: Path, work: Path,
     work.mkdir(parents=True, exist_ok=True)
     # one soundtrack setting for all of them, or the joined file would mix videos with and without audio
     audio = any(not manual.is_image(p) and has_audio(p) for group in groups for p in group)
-    built = [assemble(group, work / f"video{i}.mp4", work / f"group{i}", budget, audio=audio)
+    built = [assemble(group, work / f"video{i}.mp4", work / f"group{i}", budget, audio=audio, rate=rate)
              for i, group in enumerate(groups)]
     windows, at = [], 0.0
     for video in built:

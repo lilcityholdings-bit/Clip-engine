@@ -7,12 +7,14 @@ Two source modes:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import secrets
 import shutil
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -24,7 +26,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # the Anthropic library takes ~45 MB; only the clip-making process needs it
     import anthropic
 
-from . import ai, campaigns, db, example, manual, media, moments, narrate, overlays, policy, sources, strategy, trends
+from . import ai, campaigns, checks, db, example, hooks, manual, media, moments, narrate, overlays, policy, sources, strategy, trends
 from .config import Settings
 from .db import clips_today, posts_today
 from .layout import Layout
@@ -222,12 +224,14 @@ def _build_project(item: dict, campaign: campaigns.Campaign, claude: anthropic.A
     else:
         budget = media.COMPILATION_MAX_SEC if item.get("length") == "60" else media.COMPILATION_DEFAULT_SEC
     base = item.get("title") or campaign.label or "My video"
+    films = [f for f in files if not manual.is_image(f)] if checks.wants_60(campaign) else []
+    smooth = {"rate": 60} if films and all(media.fps(f) >= 50 for f in films) else {}
     count = max(1, min(item.get("count", 1), len(files), manual.MAX_VIDEOS))
     out = files[0].parent / f"{stem}-combined.mp4"
     try:
         if count > 1:
             groups = arrange_groups(claude, files, campaign, work, count, base, item.get("notes", ""))
-            built, windows = media.assemble_many([g for g, _ in groups], out, work, budget)
+            built, windows = media.assemble_many([g for g, _ in groups], out, work, budget, **smooth)
             titles = [t for _, t in groups]
         else:
             title = base
@@ -236,7 +240,7 @@ def _build_project(item: dict, campaign: campaigns.Campaign, claude: anthropic.A
                     files = arrange(claude, files, campaign, work, item.get("notes", ""))
                 else:  # no title typed: Claude orders the files and writes the caption in one go
                     [(files, title)] = arrange_groups(claude, files, campaign, work, 1, base, item.get("notes", ""))[:1]
-            built = media.assemble(files, out, work, budget)
+            built = media.assemble(files, out, work, budget, **smooth)
             windows, titles = [(0.0, media.duration(built))], [title]
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -327,9 +331,12 @@ def arrange(claude: anthropic.Anthropic, files: list[Path], campaign: campaigns.
 
 def track_record(conn: sqlite3.Connection, n: int = 5, min_scored: int = 8) -> str:
     """Best and worst scored clips, for Claude to learn from. Empty until there's enough data."""
+    turned_down = conn.execute("SELECT title, hook_text, reject_why FROM clips WHERE reject_why != '' ORDER BY id DESC LIMIT 8").fetchall()
+    lessons = ("The owner turned these clips down. Don't make the same mistake again:\n" + "\n".join(
+        f'- "{(r["title"] or "")[:80]}", hook "{r["hook_text"] or ""}": {r["reject_why"]}' for r in turned_down)) if turned_down else ""
     count = conn.execute("SELECT COUNT(*) FROM clips WHERE scored_at IS NOT NULL").fetchone()[0]
     if count < min_scored:
-        return ""
+        return lessons
 
     def fmt(rows) -> str:
         return "\n".join(f'- {r["views"]:,} views: title "{r["title"]}", hook "{r["hook_text"] or ""}", '
@@ -339,7 +346,7 @@ def track_record(conn: sqlite3.Connection, n: int = 5, min_scored: int = 8) -> s
              " ORDER BY views {} LIMIT ?")
     best = conn.execute(query.format("DESC"), (n,)).fetchall()
     worst = conn.execute(query.format("ASC"), (min(n, count - n) if count > n else 0,)).fetchall()
-    return f"Top performers:\n{fmt(best)}\nWorst performers:\n{fmt(worst)}"
+    return f"Top performers:\n{fmt(best)}\nWorst performers:\n{fmt(worst)}" + (f"\n{lessons}" if lessons else "")
 
 
 def niche_of(campaign: campaigns.Campaign | None, arms: dict) -> str:
@@ -395,7 +402,7 @@ def review_mode(conn: sqlite3.Connection) -> bool:
 
 def awaiting_review(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text, c.why,"
+        "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text, c.why, c.checks,"
         " c.end_sec - c.start_sec AS seconds, GROUP_CONCAT(p.platform, ', ') AS platforms,"
         " MIN(p.scheduled_at) AS scheduled_at"
         " FROM clips c JOIN posts p ON p.clip_id = c.id WHERE p.status = 'review'"
@@ -491,7 +498,7 @@ def post_now(conn: sqlite3.Connection, post_id: int) -> None:
     conn.commit()
 
 
-CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score, c.why,"
+CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score, c.why, c.hook_text, c.checks,"
                 " c.end_sec - c.start_sec AS seconds")
 
 
@@ -588,7 +595,9 @@ def delete_clip_video(conn: sqlite3.Connection, clip_id: int) -> None:
         conn.commit()
 
 
-def reject(conn: sqlite3.Connection, clip_id: int) -> None:
+def reject(conn: sqlite3.Connection, clip_id: int, why: str = "") -> None:
+    """Turn a clip down. What the owner says is wrong with it is passed on when the next clips are chosen."""
+    conn.execute("UPDATE clips SET reject_why = ? WHERE id = ?", (manual.clean_notes(why)[:300], clip_id))
     conn.execute("UPDATE posts SET status = 'rejected' WHERE clip_id = ? AND status = 'review'", (clip_id,))
     conn.commit()
     cleanup_files(conn)
@@ -616,6 +625,7 @@ def redo(conn: sqlite3.Connection, clip_id: int, notes: str, seconds: str = "") 
     manual.add(conn, {**item, "count": 1, "review": True, "redo": True, "attempts": 0,
                       "seconds": seconds or item.get("seconds", ""), "notes": manual.clean_notes(f"{notes}{earlier}"),
                       "avoid": [*item.get("avoid", []), [row["start_sec"], row["end_sec"]]]})
+    conn.execute("UPDATE clips SET reject_why = ? WHERE id = ?", (notes[:300], clip_id))
     delete_clip(conn, clip_id)
     return "Got it. A new version is being made with your changes."
 
@@ -656,14 +666,26 @@ def _visual_clips(claude, video: Path, src: sources.Source, item: dict | None, s
     hi = min(hi, 58)
     try:
         work.mkdir(parents=True, exist_ok=True)
-        frames = [(t, media.frame_at(video, work / "look.jpg", t)) for t in moments.look_times(active, src.duration)]
-        lines = "\n".join(f"[{s['start']:.1f}-{s['end']:.1f}] {s['text'].strip()}" for s in segments[:200])
-        clips = ai.pick_visual(
-            claude, frames, source_title=src.title, duration=src.duration, cuts=cuts,
-            lively=moments.best_windows(cuts, active, src.duration, lo, hi, 5) if active else [],
-            min_sec=lo, max_sec=hi, count=count, want=want, rules=rules, track_record=record, lines=lines, avoid=avoid)
+        spans, clips = moments.parts(src.duration, count, hi), []
+        lively = moments.best_windows(cuts, active, src.duration, lo, hi, 5 * len(spans)) if active else []
+        for a, b in spans:  # one, unless many clips were asked for from a long video
+            whole = len(spans) == 1
+            busy = active if whole else active[int(a / moments.BIN_SEC):int(b / moments.BIN_SEC)]
+            frames = [(t + a, media.frame_at(video, work / "look.jpg", t + a)) for t in moments.look_times(busy, b - a)]
+            lines = "\n".join(f"[{s['start']:.1f}-{s['end']:.1f}] {s['text'].strip()}"
+                              for s in [s for s in segments if a <= s["start"] < b][:200])
+            try:
+                clips += ai.pick_visual(
+                    claude, frames, source_title=src.title, duration=src.duration, cuts=[c for c in cuts if a <= c <= b],
+                    lively=[w for w in lively if a <= w[0] < b], min_sec=lo, max_sec=hi,
+                    count=count if whole else -(-count // len(spans)) + 1, want=want if whole else -(-want // len(spans)),
+                    rules=rules, track_record=record, lines=lines, avoid=avoid, span=None if whole else (a, b))
+            except Exception as exc:
+                if whole or ai.trouble(exc):
+                    raise
+                log.exception("could not search %.0f-%.0f of %s", a, b, src.identifier)
         if clips:
-            return clips, True
+            return ai.keep_best(clips, min(lo, src.duration), hi, "short", count, max(want, 1), [*cuts, src.duration]), True
     except Exception as exc:
         if (ai.trouble(exc) or ("",))[0] == "account":
             raise  # no credit: wait for the owner instead of making guesses
@@ -673,22 +695,18 @@ def _visual_clips(claude, video: Path, src: sources.Source, item: dict | None, s
              "score": None} for a, b in spans], False
 
 
-def hooks_allowed(campaign: campaigns.Campaign | None) -> bool:
-    """Whether our own big words may open the video. With approved captions, only when the owner said so."""
-    return campaign is None or not campaign.approved_captions or campaign.own_words
-
-
-def _opening(claude, video: Path, clip: dict, rules: str, work: Path) -> str:
-    """Opening words for a clip that has none yet, such as a video built from several files. Without Claude's answer it goes out with none, as before."""
+def _opening(claude, video: Path, clip: dict, rules: str, work: Path) -> dict:
+    """The clip with opening words, for a clip that has none yet, such as a video built from several files. Without Claude's answer it goes out with none, as before."""
     length = clip["end"] - clip["start"]
     try:
         work.mkdir(parents=True, exist_ok=True)
         times = [clip["start"] + t for t in (0.2, min(1.5, length / 6), *(length * f for f in (0.3, 0.5, 0.7, 0.9)))]
         frames = [(t - clip["start"], media.frame_at(video, work / "open.jpg", t)) for t in times]
-        return ai.opening_words(claude, frames, clip["title"], rules)
+        best, *others = ai.opening_words(claude, frames, clip["title"], rules) or [""]
+        return {**clip, "hook_text": best, "other_hooks": others}
     except Exception:
         log.exception("could not write opening words for %s", clip["title"])
-        return ""
+        return clip
 
 
 def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work: Path, duration: float, **limits) -> list[dict]:
@@ -710,7 +728,7 @@ def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work
 
 
 def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float], out: Path, shortest: float,
-                    look: dict | None = None):
+                    look: dict | None = None, smooth: bool = False):
     """(video, start, end, words) to render: a copy with long quiet pauses cut out, or the original as it is."""
     as_is = (video, clip["start"], clip["end"], words)
     pace = (look or {}).get("pace")
@@ -721,7 +739,7 @@ def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float
     if len(spans) < 2 or length < min(shortest, 10):
         return as_is
     try:
-        return media.join_spans(video, out, spans), 0.0, length, moments.retime(words, spans)
+        return media.join_spans(video, out, spans, **({"rate": 60} if smooth and media.fps(video) >= 50 else {})), 0.0, length, moments.retime(words, spans)
     except Exception:
         log.exception("could not cut the pauses out; keeping the clip as it is")
         return as_is
@@ -729,7 +747,8 @@ def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float
 
 MAX_UPLOAD_ATTEMPTS = 3
 MIN_TRIMMED_CLIP_SEC = 5.0  # a clip left shorter than this once a campaign's skipped start and end are cut is dropped
-MAX_CLIPS_PER_UPLOAD = 4  # up to this many clips from one upload (campaigns count the same footage posted more than 5 times as spam)
+MAX_CLIPS_PER_UPLOAD = manual.MAX_VIDEOS  # each clip is different footage: campaigns count the same footage posted more than 5 times as spam
+DEFAULT_CLIPS_PER_UPLOAD = 4  # when you didn't say how many
 MIN_CLIPS_PER_UPLOAD = 2  # and at least this many when the video has the material, so there is something to post through the day
 STALE_STATUS_MINUTES = 45
 
@@ -742,6 +761,31 @@ def set_status(conn: sqlite3.Connection, state: str, text: str) -> None:
 def _step(conn: sqlite3.Connection, number: int, text: str) -> None:
     """Where a run has got to, so a long wait doesn't look stuck."""
     set_status(conn, "running", f"Step {number} of 4: {text}.")
+
+
+@contextlib.contextmanager
+def _still_going(settings: Settings, every: float = 600):
+    """Listening to an hour of video is one long step. Keep its status fresh, so it isn't taken for interrupted."""
+    over = threading.Event()
+
+    def beat() -> None:
+        while not over.wait(every):
+            conn = db.connect(settings.db_path)
+            try:
+                saved = json.loads(db.get(conn, "produce_status") or "{}")
+                if saved.get("state") == "running" and not over.is_set():
+                    set_status(conn, "running", saved["text"])
+            except sqlite3.Error:
+                log.exception("could not refresh the status")
+            finally:
+                conn.close()
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join(timeout=35)
 
 
 def status(conn: sqlite3.Connection) -> dict:
@@ -770,11 +814,11 @@ def _note(conn: sqlite3.Connection, text: str) -> None:
 def nothing_to_do(conn: sqlite3.Connection, settings: Settings) -> str:
     """Why there is no point starting a clip run right now ("" if there is something to clip).
     Checked before the heavy process is started, so idle hours cost nothing."""
+    if manual.queue(conn):
+        return ""  # no daily limit on videos you add yourself
     limit = daily_clip_limit(conn, settings)
     if clips_today(conn) >= limit:
-        return f"Today's limit of {limit} clips is reached. More can be made tomorrow."
-    if manual.queue(conn):
-        return ""
+        return f"Today's limit of {limit} automatic clips is reached. You can still add your own videos."
     live = campaigns.live(campaigns.load(settings.data_dir))
     if not live:
         return "" if settings.archive_mode else "Add a campaign first, then tap Make clips now."
@@ -791,9 +835,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
     if not publishers:
         _note(conn, "No posting account is set up.")
         return 0
-    left_today = daily_clip_limit(conn, settings) - clips_today(conn)
-    remaining = min(max_clips, left_today)
-    if remaining <= 0:
+    remaining = min(max_clips, daily_clip_limit(conn, settings) - clips_today(conn))
+    if remaining <= 0 and not manual.queue(conn):
         _note(conn, "Today's clip limit is reached. More can be made tomorrow.")
         return 0
 
@@ -802,7 +845,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
     tracks = sorted(library)
     # Your own videos (kept in the queue) are clipped even with no campaign: they use the built-in "My own clips".
     job = manual_job(conn, live + [campaigns.OWN], tracks, claude)
-    if not job:
+    if not job and remaining > 0:
         if live:
             job = campaign_job(conn, live, tracks)
         elif settings.archive_mode:
@@ -813,9 +856,12 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         return 0
     asked = 0
     if job.item:
-        # a video you handed over is used once: make as many clips as you asked for (up to 4), within today's limit
+        # a video you handed over is used once: make as many clips as you asked for, whatever today's limit is
         asked = min(int(job.item.get("count") or 0), MAX_CLIPS_PER_UPLOAD)
-        remaining = min(left_today, asked or MAX_CLIPS_PER_UPLOAD)
+        if asked and job.item.get("attempts") and not job.whole:  # a restart stopped it halfway: only make the rest
+            asked = max(1, asked - conn.execute("SELECT COUNT(*) FROM clips c WHERE source_identifier = ? AND " + db.NOT_REJECTED,
+                                                (job.src.identifier,)).fetchone()[0])
+        remaining = asked or DEFAULT_CLIPS_PER_UPLOAD
     src, arms, campaign = job.src, job.arms, job.campaign
     log.info("plan %s using %s", arms, src.identifier)
 
@@ -892,7 +938,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             if windows:  # and always where you said to look
                 windows = moments.merge([*windows, *((max(0.0, t - 60), min(src.duration or t + 120, t + 120))
                                                      for t in moments.asked_times(notes) if not src.duration or t < src.duration)])
-            segments, words = media.transcribe(video, settings.whisper_model, windows or None)
+            with _still_going(settings):
+                segments, words = media.transcribe(video, settings.whisper_model, windows or None)
         heard = sum(b - a for a, b in windows) or min(src.duration, media.MAX_TRANSCRIBE_SEC)
         talking = moments.talks_enough(words, heard)
         _step(conn, 3, "choosing the best moments")
@@ -961,15 +1008,17 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             _note(conn, f'No speech was found in "{src.title}", so there was nothing to pick clips from.')
             finished = True
             return 0
-        if arms["format"] == "short" and hooks_allowed(campaign) and not (look and look["hook"] == "none"):
+        if arms["format"] == "short" and campaigns.hooks_allowed(campaign) and not (look and look["hook"] == "none"):
             # Every short opens on a hook: one that has none by now (mixed from several files, or a fallback cut) gets one.
-            clips = [c if (c.get("hook_text") or "").strip() else {**c, "hook_text": _opening(claude, video, c, rules, work)} for c in clips]
+            clips = [c if (c.get("hook_text") or "").strip() else _opening(claude, video, c, rules, work) for c in clips]
         _step(conn, 4, "making the clips")
         no_hook = False
         taken: list[tuple[float, float]] = list(have)  # the footage of the clips made so far: each must be different
         for clip in clips:
             if queued >= remaining:
                 break  # the rest were spares
+            if remaining > 1:
+                _step(conn, 4, f"making clip {queued + 1} of {min(remaining, queued + len(clips) - clips.index(clip))}")
             if not visual and not moments.same_window(clip, segments):
                 log.info("skipping clip that crosses a transcript gap: %s", clip["title"])
                 continue
@@ -1016,7 +1065,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             token = secrets.token_hex(16)
             cut, start, end, spoken = video, clip["start"], clip["end"], words
             if not visual and arms["format"] == "short":
-                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo, look)
+                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo, look, checks.wants_60(campaign))
             if job.whole:
                 frame = Layout("blur")
             else:
@@ -1026,16 +1075,13 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             elif look and frame and frame.kind == "blur" and look["framing"].startswith("fills"):
                 frame = Layout("track", keys=[(0.0, 0.5)])  # nobody to follow: the middle of the picture
             over = overlays.items(settings.data_dir, campaign.id) if campaign else []  # this campaign's banner and logo
-            out = media.render(
-                cut, out_dir / f"{token}.mp4", start, end, arms["format"],
-                media.captions_ass(spoken, start, end, arms["format"], clip.get("hook_text", ""),
-                                   center=bool(frame and frame.kind == "stack"), look=look,
-                                   **(overlays.room(over) if over else {})),
-                frame=frame,
-                music=library.get(arms.get("music", "none")),
-                **({"grade": look["color"]} if look else {}),
-                **({"over": over} if over else {}),
-            )
+            extras = {**({"grade": look["color"]} if look else {}), **({"over": over} if over else {})}
+
+            def captions(hook: str) -> str:
+                return media.captions_ass(spoken, start, end, arms["format"], hook, center=bool(frame and frame.kind == "stack"), look=look,
+                                          **(overlays.room(over) if over else {}))
+            out = media.render(cut, out_dir / f"{token}.mp4", start, end, arms["format"], captions(clip.get("hook_text", "")),
+                               frame=frame, music=library.get(arms.get("music", "none")), **extras)
             cur = conn.execute(
                 "INSERT INTO clips (source_identifier, campaign_id, start_sec, end_sec, title, description, tags,"
                 " arms, file_path, media_token, ai_score, hook_text, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1050,12 +1096,19 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, ?, ?, ?)",
                              (cur.lastrowid, platform, status, slot))
             conn.commit()
+            if arms["format"] == "short" and campaigns.hooks_allowed(campaign):
+                hooks.save(conn, cur.lastrowid, look=look, options=list(dict.fromkeys(filter(None, [clip.get("hook_text"), *clip.get("other_hooks", [])]))))
+                try:  # its first seconds without the hook, so another one can be put on later
+                    media.render_head(cut, hooks.head_path(out_dir, cur.lastrowid), start, min(end, start + hooks.HEAD_SEC),
+                                      captions(""), frame=frame, **extras)
+                except Exception:
+                    log.exception("clip %s was made, but its hook can't be changed", cur.lastrowid)
+            checks.run(conn, settings, cur.lastrowid, claude)
             queued += 1
             log.info("queued clip %s for %s at %s: %s", cur.lastrowid, platforms, slot, clip["title"])
         finished = True
         if 0 < queued < asked:
-            why = (f"only {remaining} more could be made today (the daily limit is {daily_clip_limit(conn, settings)})"
-                   if remaining < asked else f"only {queued} part{'s were' if queued > 1 else ' was'} good enough")
+            why = f"only {queued} part{'s were' if queued > 1 else ' was'} good enough"
             _note(conn, f"You asked for {asked}, but {why}. {db.get(conn, 'produce_note', '')}".strip())
         if queued and no_hook:
             _note(conn, f"{db.get(conn, 'produce_note', '')} No hook is on the screen, because this campaign has it turned off. If its "
@@ -1214,6 +1267,7 @@ def cleanup_orphans(conn: sqlite3.Connection, settings: Settings, now: float | N
         keep.update(Path(f).resolve() for f in batch["files"])
     for column in ("file_path", "plain_path"):
         keep.update(Path(r[0]).resolve() for r in conn.execute(f"SELECT {column} FROM clips WHERE {column} IS NOT NULL"))
+    keep.update(hooks.head_path(settings.data_dir / "clips", r[0]).resolve() for r in conn.execute("SELECT id FROM clips WHERE file_path IS NOT NULL"))
 
     removed = 0
 

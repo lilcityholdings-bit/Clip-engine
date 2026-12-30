@@ -147,6 +147,9 @@ def main(argv: list[str]) -> int:
     conn = db.connect(settings.db_path)
 
     if command == "narrate":
+        if argv[3] in ("hook", "hooks"):
+            from . import hooks
+            return 0 if hooks.run(conn, settings, int(argv[2]), argv[3]) else 1
         return 0 if narrate.run(conn, settings, int(argv[2]), argv[3]) else 1
     if command == "report":
         print("What works (higher score = more views/earnings):")

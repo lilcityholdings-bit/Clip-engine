@@ -110,6 +110,8 @@ def test_nothing_to_do_reasons(tmp_path, monkeypatch):
     manual.add(conn, {"kind": "file", "ref": "/x.mp4", "campaign_id": "r"})
     assert pipeline.nothing_to_do(conn, settings) == ""
     monkeypatch.setattr(pipeline, "clips_today", lambda c: 99)
+    assert pipeline.nothing_to_do(conn, settings) == ""  # no daily limit on your own videos
+    db.put(conn, manual.QUEUE_KEY, "[]")
     assert "limit" in pipeline.nothing_to_do(conn, settings)
 
 

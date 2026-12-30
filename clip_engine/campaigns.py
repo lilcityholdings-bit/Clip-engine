@@ -202,6 +202,11 @@ def disclosed_caption(text: str, hashtags: list[str], disclosure: str, limit: in
     return "\n".join(part for part in (plain, disclosure, " ".join(more)) if part)
 
 
+def hooks_allowed(campaign: Campaign | None) -> bool:
+    """Whether our own big words may open the video. With approved captions, only when the owner said so."""
+    return campaign is None or not campaign.approved_captions or campaign.own_words
+
+
 def from_form(form: dict[str, str], platforms: list[str]) -> Campaign:
     """Build a campaign from the dashboard form, or raise CampaignError explaining what to fix."""
     name = form.get("name", "").strip()

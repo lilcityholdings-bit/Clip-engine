@@ -213,6 +213,13 @@ def best_windows(cuts: list[float], active: list[float], duration: float, min_se
     return taken
 
 
+def parts(duration: float, count: int, longest: float, each: int = 8) -> list[tuple[float, float]]:
+    """A long video cut in equal stretches to search one by one, so many clips come from all of it and not only from its
+    best known part. One stretch for a few clips, and never so short that it has no choice of moments."""
+    n = max(1, min(-(-count // each), int(duration // (longest * 4)) if longest else 1))
+    return [(duration * i / n, duration * (i + 1) / n) for i in range(n)]
+
+
 def look_times(active: list[float], duration: float, count: int = 36) -> list[float]:
     """When to take the pictures Claude looks at: spread over the whole video, with extra ones where it is liveliest."""
     if duration <= 0:

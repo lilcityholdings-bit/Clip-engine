@@ -73,7 +73,7 @@ Whop has no API for submitting clips, so new post links go to `DIGEST_WEBHOOK_UR
 
 - **Review mode** is on by default. New clips appear on the dashboard under "Waiting for your approval", with a video preview, the hook, the caption and a tick box for each account. Untick any account you don't want that clip on, then tap **Approve**; nothing posts until you do.
 - **Post new clips to** (Settings) sets which accounts every new clip is made for. A campaign's own platform list still applies, so a clip only goes where the campaign pays and you've ticked. **Reject** deletes the clip. Turn review mode off under Settings once you trust the output.
-- **Gradual start** protects new accounts from looking like spam: up to 4 clips a day in the first week, then `MAX_CLIPS_PER_DAY` (6). It can be switched off under Settings.
+- **Gradual start** protects new accounts from looking like spam: up to 4 automatic clips a day in the first week, then `MAX_CLIPS_PER_DAY` (6). Videos you add yourself have no daily limit. It can be switched off under Settings.
 - Clip-making runs in the background, so scheduled posts go out on time even during a long transcription. A 10-minute video needs about 0.9 GB of memory and a few minutes of CPU.
 
 ## Videos a campaign gives you
@@ -206,13 +206,13 @@ python -m pytest                         # tests
 - **Before:** the Add a video form (and the link form) has **Special instructions**, e.g. "use the part where he laughs,
   keep it under 20 seconds, no intro". Up to 600 characters. Claude is told to follow them when choosing the moments
   (or, for photos and several videos, the order and split), as long as they don't break the campaign's rules.
-- **After:** every clip waiting for approval has **Redo with changes**. Say what should be different; that clip is deleted and
+- **After:** every clip waiting for approval has **Not good**, then **Make a new one**. Say what should be different; that clip is deleted and
   one new version is made from the same video, with your words added. To make this possible an upload that is set to
   "Let me watch each clip" is kept for **3 days** (`manual.REDO_DAYS`) and then deleted by the daily cleanup; after that the
   button says to upload the video again. Redo makes one new clip each time and still shows it for approval.
 - **Length:** the Add a video forms have **How long should each clip be?** (10-20, 15-25, 25-35 or 35-58 seconds; the default
   lets the engine test lengths itself). A chosen length replaces the tested one for that upload (and caps a combined
-  video's length). **Redo with changes** has the same picker, and "Keep the same length" is the default.
+  video's length). **Not good**, then **Make a new one** has the same picker, and "Keep the same length" is the default.
 - **Videos with no talking (silent or music only):** now work on every campaign. The engine cuts along the shot changes
   (`moments.visual_windows`) and captions each clip one of two ways: **your own captions** (type them in *Caption for videos
   with no talking*, one per line; it makes no more clips than captions you wrote) or **auto** (leave it empty: Claude looks at one
@@ -290,7 +290,7 @@ and **Make clips**. Ideas, **Tap and talk**, length and captions come after it. 
 - **Tap and talk** uses the browser's own speech recognition (`SpeechRecognition`; Chrome on Android, Safari on iPhone). It is
   free and needs no account. The phone's browser company turns the speech into text (Chrome sends the sound to Google); this
   app only gets the text. Browsers without it hide the button, and the keyboard's microphone does the same job. It is also in
-  **Redo with changes**.
+  **Not good**, then **Make a new one**.
 - `manual.understand()` reads the sentence (spoken or typed) with plain rules, no AI cost: number of clips, length, campaign
   name, a link, "the caption should say ...". It fills in the form and says back what it understood. The whole sentence also
   goes to Claude as instructions, so nothing is lost if a part isn't recognised.
@@ -391,13 +391,28 @@ files in `DATA_DIR/overlays/`), so a promo code's banner only goes on that campa
 - Only new clips get them. A program with one banner per promo code needs one campaign per code.
 - **Approved captions** can be one caption with several lines, and can allow the app's own opening words on the video.
 
+## Many clips, choosing and turning down
+
+- **How many:** up to `manual.MAX_VIDEOS` (50) clips from one video, with no daily limit on videos you add. A long video is searched in equal
+  stretches (`moments.parts`) so clips come from all of it, and the second look takes 8 cuts at a time. If the server restarts halfway, only the
+  clips still missing are made. Fewer are made when the video doesn't have that many different moments. Speech is heard in full up to
+  `MAX_TRANSCRIBE_MINUTES` (60); beyond that, the loudest parts are.
+- **Hooks** (`clip_engine/hooks.py`): each clip comes with up to three. Tap another, type your own, or turn them down (with a reason or none) for three
+  new ones. The clip's first 3 seconds are kept without a hook (`clips/head-<id>.mp4`), so a change takes seconds and leaves any voice alone.
+- **Turning down:** a clip, its hooks and its narration can each be turned down with a reason. Reasons for clips (`clips.reject_why`) go into every
+  later choice through `pipeline.track_record`; reasons for narration go into later scripts through `narrate.lessons`.
+- **Check your clips** (`/quick`) lists every waiting clip on one page to keep or turn down one after another.
+- **Rule check** (`clip_engine/checks.py`): each campaign clip is measured (frame rate, sound, banner or logo, required caption words), and Claude compares
+  stills, caption and voice with the campaign's rules. It warns and never blocks, and it can miss things: the owner decides.
+- **60 FPS:** when a campaign's rules ask for 60 FPS and the video has it, the clip keeps it. A 30 FPS video is never faked up to 60.
+
 ## Narration
 
 On a clip that hasn't been posted, **Add narration** puts a voice over it (`clip_engine/narrate.py`, `clip_engine/speech.py`): one of four computer
 voices or the owner's own recording. The words can be typed, spoken, or written by Claude from stills of the clip; nothing is added until the
 owner taps **Add it to the clip**.
 
-- Runs on this server in its own process (`python -m clip_engine narrate <clip> <write|make>`). The voice (about 95 MB) downloads on first use.
+- Runs on this server in its own process (`python -m clip_engine narrate <clip> <write|make|hook|hooks>`). The voice (about 95 MB) downloads on first use.
 - The clip's own sound drops while the voice talks, and the words show as captions in time with it.
 - The clip without narration is kept until its video is deleted, so narration can be changed or taken off.
 - Campaign clips need **A voice over the video is allowed** ticked on the campaign. It is off by default.

@@ -375,7 +375,7 @@ def test_produce_campaign_mode_end_to_end(conn, tmp_path, monkeypatch):
     chosen_music = json.loads(conn.execute("SELECT arms FROM clips").fetchone()[0])["music"]
     assert chosen_music in ("none", "lofi-beat")
     assert rendered_music == [None if chosen_music == "none" else tmp_path / "music" / "lofi-beat.mp3"]
-    assert captured_hooks == [("Wait for it", True)]  # two-person layout puts captions on the seam
+    assert captured_hooks[0] == ("Wait for it", True) and all(h[1] for h in captured_hooks)  # two-person layout puts captions on the seam
     assert centers == ["stack"]
     assert seen_windows == [[(0.0, 175.0)]]  # transcribed around the most replayed peak
     prompt = claude.beta.messages.create.call_args.kwargs["messages"][0]["content"]

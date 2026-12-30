@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,8 @@ if TYPE_CHECKING:  # the Anthropic library takes ~45 MB; only the clip-making pr
     import anthropic
 
 from . import moments
+
+log = logging.getLogger(__name__)
 
 MODEL = "claude-opus-5-5"
 # Re-run a declined request on Anthropic's recommended fallback model.
@@ -133,7 +136,29 @@ def _line(seg: dict, prev: dict | None) -> str:
     return f"{gap}[{seg['start']:.1f}-{seg['end']:.1f}]{tag} {seg['text'].strip()}"
 
 
-def pick_clips(
+def pick_clips(client: anthropic.Anthropic, transcript: list[dict], *, count: int, want: int = 0,
+               recent_titles: list[str] | None = None, **how) -> list[dict]:
+    """The best moments of a video with talking. For many clips, each stretch of the video is searched by itself."""
+    spans = moments.parts(transcript[-1]["end"] if transcript else 0, count, how["max_sec"])
+    pieces = [p for a, b in spans if (p := [s for s in transcript if a <= s["start"] < b])]
+    if len(pieces) < 2:
+        return _pick_clips(client, transcript, count=count, want=want, recent_titles=recent_titles, **how)
+    found, problem = [], None
+    for piece in pieces:
+        try:
+            found += _pick_clips(client, piece, count=-(-count // len(pieces)) + 1, want=-(-want // len(pieces)),
+                                 recent_titles=[c["title"] for c in found] + (recent_titles or []), **how)
+        except Exception as exc:
+            if trouble(exc):
+                raise
+            log.exception("one stretch of the video could not be searched")
+            problem = exc
+    if problem and not found:
+        raise problem
+    return keep_best(found, how["min_sec"], how["max_sec"], how["fmt"], count, want, [s["end"] for s in transcript])
+
+
+def _pick_clips(
     client: anthropic.Anthropic,
     transcript: list[dict],
     *,
@@ -308,24 +333,27 @@ TEXT, NUMBER, WHOLE = {"type": "string"}, {"type": "number"}, {"type": "integer"
 VISUAL_SCHEMA = _object(clips={"type": "array", "items": _object(
     start=NUMBER, end=NUMBER, title=TEXT, hook_text=TEXT, hashtags={"type": "array", "items": TEXT}, score=WHOLE, why=TEXT)})
 CHECK_SCHEMA = _object(clips={"type": "array", "items": _object(
-    clip=WHOLE, keep={"type": "boolean"}, start=NUMBER, end=NUMBER, title=TEXT, hook_text=TEXT, score=WHOLE, why=TEXT)})
+    clip=WHOLE, keep={"type": "boolean"}, start=NUMBER, end=NUMBER, title=TEXT, hook_text=TEXT, other_hooks={"type": "array", "items": TEXT}, score=WHOLE, why=TEXT)})
 
 
 def pick_visual(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], *, source_title: str, duration: float,
                 cuts: list[float], lively: list[tuple[float, float]], min_sec: int, max_sec: int, count: int,
                 want: int = 0, rules: str = "", track_record: str = "", lines: str = "",
-                avoid: list[tuple[float, float]] | None = None) -> list[dict]:
+                avoid: list[tuple[float, float]] | None = None, span: tuple[float, float] | None = None) -> list[dict]:
     """Choose clips from a video carried by its picture (no talking, music only, a game with a few remarks).
 
     frames: (time, JPEG) in order. lively: the stretches where the picture moves most and the sound is loudest.
+    span: the stretch of a long video to search, when it isn't all of it.
     """
+    first, last = span or (0.0, duration)
     def spans(items) -> str:
         return ", ".join(f"{a:.1f}-{b:.1f}" for a, b in items) or "none"
     ask = min(max(want, 1), count)
     content: list[dict] = [{"type": "text", "text": (
         f"You are cutting short vertical clips (TikTok, Reels, Shorts) from \"{source_title}\", a {duration:.0f} second "
         "video that is carried by its picture: little or nothing is said. You see still frames with their times in "
-        "seconds. Work out what happens in the video, then find the moments people would stop scrolling for.")}]
+        "seconds. Work out what happens in the video, then find the moments people would stop scrolling for."
+        + (f" You are only searching {first:.0f} to {last:.0f} seconds; the rest is searched separately." if span else ""))}]
     for t, jpeg in frames:
         content += [{"type": "text", "text": f"{t:.1f}s:"}, _image(jpeg)]
     shown = cuts if len(cuts) <= 150 else cuts[::len(cuts) // 150 + 1]
@@ -335,7 +363,7 @@ def pick_visual(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], 
         "camera also measures as lively, so trust what you see.\n"
         + (f"The few words spoken:\n{lines}\n" if lines else "")
         + f"\nReturn {ask} to {count} different moments, best first, each {min_sec} to {max_sec} seconds long (the whole "
-        f"video if it is shorter) and between 0 and {duration:.1f}. They must not overlap.\n"
+        f"video if it is shorter) and between {first:.1f} and {last:.1f}. They must not overlap.\n"
         "A good silent clip opens on the action or the most striking picture, never on a build-up, a black screen, a logo "
         "or a menu; something changes or pays off inside it (a reveal, a win, a fail, a before and after, a close "
         "call, a finished result); and it ends just after that payoff. Start and end on a shot change where one is "
@@ -356,8 +384,8 @@ def pick_visual(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], 
     content.append({"type": "text", "text": text})
     clips = []
     for c in _json_call(client, content, VISUAL_SCHEMA, effort="high")["clips"]:
-        c = {**c, "start": max(0.0, c["start"]), "end": min(duration, c["end"]), "description": "", "tags": []}
-        clips.append(moments.snap_to_cuts(c, [0.0, *cuts, duration], min(min_sec, duration), max_sec))
+        c = {**c, "start": max(first, c["start"]), "end": min(last, c["end"]), "description": "", "tags": []}
+        clips.append(moments.snap_to_cuts(c, [first, *cuts, last], min(min_sec, duration), max_sec))
     return keep_best(clips, min(min_sec, duration), max_sec, "short", count, max(want, 1), [*cuts, duration])
 
 
@@ -366,6 +394,26 @@ def check_clips(client: anthropic.Anthropic, clips: list[dict], frames: list[lis
                 duration: float = 0) -> list[dict]:
     """A second look, like an editor watching the rough cuts: sees the pictures and the exact words of each
     candidate, tightens its start and end, and drops the ones that don't hold up. Returns the best `count`."""
+    limits = {"min_sec": min_sec, "max_sec": max_sec, "rules": rules, "duration": duration}
+    out: list[dict] = []
+    for i in range(0, len(clips), LOOK_AT_ONCE):
+        some, stills = clips[i:i + LOOK_AT_ONCE], frames[i:i + LOOK_AT_ONCE]
+        try:
+            out += _check(client, some, stills, words, **limits)
+        except Exception:
+            if len(clips) <= LOOK_AT_ONCE:
+                raise
+            log.exception("could not check some of the cuts; keeping the first choice for those")
+            out += some
+    shortest = min([min_sec, *(c["end"] - c["start"] for c in clips)])  # a short video is allowed to stay short
+    return keep_best(out, shortest, max_sec, "short", count, want, [])
+
+
+LOOK_AT_ONCE = 8  # cuts in one second look: six pictures each
+
+
+def _check(client: anthropic.Anthropic, clips: list[dict], frames: list[list[tuple[float, bytes]]], words: list[dict], *,
+           min_sec: int, max_sec: int, rules: str, duration: float) -> list[dict]:
     content: list[dict] = [{"type": "text", "text": (
         "You are the final editor for short vertical clips. Another editor proposed the cuts below. For each you see frames "
         "and what is said, with exact times in seconds. Judge each one as a stranger scrolling past, not as "
@@ -387,7 +435,8 @@ def check_clips(client: anthropic.Anthropic, clips: list[dict], frames: list[lis
         f"most 8 seconds and keep the length {min_sec} to {max_sec} seconds. keep: false if it is boring, confusing, blurry, "
         "a black or menu screen, or breaks a rule. score: your own honest 1 to 10 (5 is average, 8 is rare). title and "
         "hook_text: keep them if they follow the opening rules below and are true to what is seen and said, otherwise rewrite them to "
-        "fit the opening frames. A clip whose opening can't be made clear and gripping scores 5 at most. why: one short plain "
+        "fit the opening frames. other_hooks: two more hooks for the owner to choose from, each from a clearly different angle (empty if "
+        "on-screen words are not allowed). A clip whose opening can't be made clear and gripping scores 5 at most. why: one short plain "
         "sentence a 10-year-old understands, saying why people will watch it.\n\n" + OPENING_RULES
         + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))})
     verdicts = {v["clip"]: v for v in _json_call(client, content, CHECK_SCHEMA, effort="medium")["clips"]}
@@ -398,14 +447,14 @@ def check_clips(client: anthropic.Anthropic, clips: list[dict], frames: list[lis
             out.append(clip)
             continue
         new = {**clip, "score": v["score"] if v["keep"] else min(v["score"], MIN_SPARE_SCORE), "why": v["why"],
-               "title": v["title"].strip() or clip["title"], "hook_text": v["hook_text"].strip()}
+               "title": v["title"].strip() or clip["title"], "hook_text": v["hook_text"].strip(),
+               "other_hooks": [h.strip() for h in v.get("other_hooks", []) if h.strip()][:2]}
         near = abs(v["start"] - clip["start"]) <= 8.5 and abs(v["end"] - clip["end"]) <= 8.5
         inside = v["start"] >= 0 and (not duration or v["end"] <= duration + 0.1)
         if near and inside and min_sec - 1 <= v["end"] - v["start"] <= max_sec + 1:
             new |= {"start": v["start"], "end": v["end"]}
         out.append(new)
-    shortest = min([min_sec, *(c["end"] - c["start"] for c in clips)])  # a short video is allowed to stay short
-    return keep_best(out, shortest, max_sec, "short", count, want, [])
+    return out
 
 
 ARRANGE_SCHEMA = {
@@ -481,22 +530,45 @@ def caption_from_frames(client: anthropic.Anthropic, frames: list[bytes], brief:
     return captions
 
 
-def opening_words(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], title: str, rules: str = "") -> str:
-    """The big on-screen words for the first 3 seconds of a video that is already cut (one built from several files)."""
+def opening_words(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], title: str, rules: str = "",
+                  rejected: list[dict] | None = None) -> list[str]:
+    """Three choices of big on-screen words for the first 3 seconds of a video that is already cut, best first."""
     content: list[dict] = [{"type": "text", "text": (
         "Write the big words shown on screen for the first 3 seconds of this finished short vertical video. You see stills from it, in "
-        "order. Think of five different ones, then give the one most likely to make a stranger stop and watch to the end. It must "
-        "fit the first picture and be true to what the video shows. No emoji, no hashtags. Reply with empty text only if the rules forbid "
-        f"on-screen words.\nCaption of the video: {title}\n\n" + OPENING_RULES
+        "order. Think of six, then give the three most likely to make a stranger stop and watch to the end, best first, each from a clearly "
+        "different angle. Each must fit the first picture and be true to what the video shows. No emoji, no hashtags. Reply with an empty "
+        f"list only if the rules forbid on-screen words.\nCaption of the video: {title}\n\n" + OPENING_RULES
+        + (_turned_down(rejected) if rejected else "")
         + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))}]
     for at, jpeg in frames:
         content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
-    words = _json_call(client, content, _object(hook_text=TEXT), effort="medium")["hook_text"]
-    return " ".join(words.split())[:60]
+    words = _json_call(client, content, _object(hooks={"type": "array", "items": TEXT}), effort="medium")["hooks"]
+    return list(dict.fromkeys(w for h in words if (w := " ".join(h.split())[:60].strip())))[:3]
+
+
+def _turned_down(rejected: list[dict]) -> str:
+    return ("\nThe owner turned these down. Fix what they said is wrong, and write something clearly different, with a new start:\n"
+            + "\n".join(f'- "{r["script"]}" Why: {r["why"]}' for r in rejected))
+
+
+def check_rules(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], rules: str, caption: str, facts: str, said: str) -> list[str]:
+    """What in a finished clip looks like it breaks its campaign's rules, in plain words. Empty when nothing does."""
+    content: list[dict] = [{"type": "text", "text": (
+        "Check this finished clip before it is posted for a paid campaign. You see stills from it, in order. List only real problems you can "
+        "point at in the stills, the caption or the voice: a rule that is broken, something required that is missing, or a code that belongs to "
+        "a different kind of video than this one (if the rules give one code per kind). Also say so if a logo, banner or words cover each "
+        "other and can't be read. Don't guess about anything you can't see, don't repeat the rules, and don't give style tips. If nothing is wrong, "
+        "reply with an empty list.\nproblems: at most 4, the worst first, each one short sentence a 10-year-old understands, saying what is wrong and what "
+        f"to do.\nThe campaign and its rules: {rules}\nCaption: {caption}\nThe clip: {facts}" + (f"\nThe voice says: {said}" if said else ""))}]
+    for at, jpeg in frames:
+        content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
+    found = _json_call(client, content, _object(problems={"type": "array", "items": TEXT}), effort="medium")["problems"]
+    return [p.strip()[:240] for p in found if p.strip()][:4]
 
 
 def write_narration(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], seconds: float, most_words: int, about: str,
-                    title: str, wish: str = "", on_screen: str = "") -> str:
+                    title: str, wish: str = "", on_screen: str = "", rejected: list[dict] | None = None,
+                    lessons: list[str] | None = None) -> str:
     """What a voice could say over a finished clip. Only what the pictures, the title and the owner's words support."""
     content: list[dict] = [{"type": "text", "text": (
         f"Write the words a narrator says over this {seconds:.0f} second social clip. You see stills from it, in order.\n"
@@ -516,7 +588,9 @@ def write_narration(client: anthropic.Anthropic, frames: list[tuple[float, bytes
         f"Title of the clip: {title}"
         + (f"\nWords already on screen at the start (add to them, don't repeat them): {on_screen}" if on_screen else "")
         + (f"\nThe campaign and its rules (they win over everything above): {about}" if about else "")
-        + (f"\nWhat the owner wants said, or an earlier version to improve: {wish}" if wish else ""))}]
+        + (f"\nWhat the owner wants said, or an earlier version to improve: {wish}" if wish else "")
+        + (_turned_down(rejected) if rejected else "")
+        + ("\nWhat the owner disliked in narration for other clips (avoid it here too): " + "; ".join(lessons) if lessons else ""))}]
     for at, jpeg in frames:
         content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
     return _json_call(client, content, _object(openings={"type": "array", "items": TEXT}, script=TEXT), effort="medium")["script"]
