@@ -1096,7 +1096,7 @@ def test_upload_and_link_forms_carry_the_clip_count_and_the_review_choice(server
     link = manual.queue(db.connect(tmp_path / "clip_engine.db"))[-1]
     assert link["count"] == 2 and link["review"] is True
     page = _get(base + "/", "s3cret").read().decode()
-    assert "How many different clips?" in page and "Let me watch each clip before it can post" in page
+    assert "How many clips do you want?" in page and "Let me watch each clip before it can post" in page
     assert '<option value="4">' in page and '<option value="5">' not in page
 
 
@@ -1633,11 +1633,11 @@ def test_the_main_page_is_short_upload_then_clips_then_links(server, tmp_path):
     form = page.split('id="own-video"')[1].split("</section>")[0]
     before, like = form.split('<details id="like"')
     assert "Choose example" in like.split("</details>")[0]  # optional, so it is folded
-    visible = before + like.split("</details>")[1].split("<details")[0]  # what shows before anything is opened
-    for shown in ("Choose a video", "Paste a link", "Who is it for?", "What do you want?", "Tap and talk", "Make clips</button>"):
+    visible = before.split("<details")[0]  # what shows before anything is opened
+    for shown in ("Choose a video", "Paste a link", "Who is it for?", "How many clips do you want?", "Make clips</button>"):
         assert shown in visible, shown
-    for folded in ("Creator", "How many different clips?", "Caption, only", 'name="seconds"', 'name="review"'):
-        assert folded not in visible, folded  # said out loud, or tucked under More choices
+    for folded in ("Creator", "Tap and talk", "Caption, only", 'name="seconds"', 'name="review"'):
+        assert folded not in visible, folded  # all optional, so tucked away
     assert form.count('name="seconds"') == 1 and 'name="length"' not in form  # one length picker, not two
 
 

@@ -84,3 +84,14 @@ def test_what_arrived_before_a_drop_is_kept_and_a_late_copy_adds_nothing(tmp_pat
     rest = whole[size:]
     assert manual.save_part(io.BytesIO(rest), len(rest), part_id, size, len(whole), "a.mp4", tmp_path)[1] == len(whole)
     assert manual.finish_parts(part_id, len(whole), tmp_path).read_bytes() == whole
+
+
+def test_choosing_the_video_again_carries_on(tmp_path):
+    part_id, _ = manual.save_part(io.BytesIO(b"01234"), 5, "", 0, 10, "a.mp4", tmp_path)
+    # the phone asks with one byte: whatever it remembers, the answer is what really arrived
+    assert manual.save_part(io.BytesIO(b"2"), 1, part_id, 2, 10, "b.mp4", tmp_path) == (part_id, 5)
+    assert manual.save_part(io.BytesIO(b"5"), 1, part_id, 5, 10, "b.mp4", tmp_path) == (part_id, 6)
+    manual.save_part(io.BytesIO(b"6789"), 4, part_id, 6, 10, "b.mp4", tmp_path)
+    assert manual.save_part(io.BytesIO(b"9"), 1, part_id, 9, 10, "b.mp4", tmp_path) == (part_id, 10)
+    assert manual.finish_parts(part_id, 10, tmp_path).read_bytes() == b"0123456789"
+    assert manual.save_part(io.BytesIO(b"9"), 1, part_id, 9, 10, "b.mp4", tmp_path) == ("", 0)  # used up: start again

@@ -137,7 +137,8 @@ video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.
 .pick b {{ display:block; font-size:26px; line-height:1.3; }} .hide-file {{ position:absolute; width:1px !important; min-width:0; height:1px; padding:0 !important; border:0; opacity:0; overflow:hidden; }}
 .hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
 .pills, .ideas {{ display:flex; flex-wrap:wrap; gap:8px; }} .ideas {{ margin-bottom:8px; }}
-.pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
+#sending {{ position:fixed; left:0; right:0; bottom:calc(66px + env(safe-area-inset-bottom)); z-index:9; text-align:center; padding:8px; font-weight:600; background:var(--accent); color:var(--on); }}
+#own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .nums button {{ min-width:58px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
 .pills button[aria-pressed=true], .ideas button[aria-pressed=true] {{ background:var(--accent); border-color:var(--accent); color:var(--on); }}
 button:disabled {{ opacity:.55; }}
 progress {{ width:100%; height:10px; accent-color:var(--accent); }} progress[hidden], select[hidden] {{ display:none; }}
@@ -192,6 +193,7 @@ main {{ padding-bottom:84px; }}
 <form method="post" action="/{toggle}"><button>{toggle_label}</button></form>
 </div><p class="muted">Videos you add start by themselves. Use these only to check your campaigns' own videos early, or to stop everything for a while.</p></section>
 </div>
+<div id="sending" hidden></div>
 <nav id="tabs">
 <a href="#tab-home" data-tab="home"><b>&#127968;</b>Home</a>
 <a href="#tab-add" data-tab="add"><b>&#10133;</b>Add</a>
@@ -410,9 +412,41 @@ function understand(form) {
 const PIECE = 2 * 1024 * 1024;
 let sending = null, sendTurn = 0;
 const pause = ms => new Promise(r => setTimeout(r, ms));
-async function sendFile(file, turn, progress) {
+// What has been sent is remembered on this phone, so choosing the same video again carries on where it stopped.
+function halves() { try { return JSON.parse(localStorage.getItem('halves')) || {}; } catch (err) { return {}; } }
+function setHalf(key, half) {
+  if (!key) { return; }
+  const all = halves();
+  for (const k in all) { if (k === key || Date.now() - all[k].when > 864e5) { delete all[k]; } }
+  if (half) { all[key] = half; }
+  try { localStorage.setItem('halves', JSON.stringify(all)); } catch (err) {}
+}
+async function fileKey(file) {  // the phone can give the same video another name, so go by what is in it
+  try {
+    const bits = await new Blob([file.slice(0, 65536), file.slice(file.size >> 1, (file.size >> 1) + 65536), file.slice(-65536)]).arrayBuffer();
+    return file.size + '-' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bits))).slice(0, 12).join('.');
+  } catch (err) { return ''; }
+}
+function sendPiece(url, body, moving) {  // not fetch: it can't say how far a piece is, and a number that stands still looks stuck
+  return new Promise((done, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url); x.upload.onprogress = e => moving(e.loaded); x.onerror = () => fail(new TypeError('connection'));
+    x.onload = () => { try { if (x.status >= 500) { throw 0; } done({status: x.status, got: JSON.parse(x.responseText)}); } catch (err) { fail(new TypeError('server')); } };
+    x.send(body);
+  });
+}
+async function sendFile(file, turn, progress, keys) {
+  let key = await fileKey(file);
+  if (keys.includes(key)) { key = ''; }  // the same video picked twice in one go: each needs its own copy
+  keys.push(key);
+  const half = key && halves()[key];
   let id = '', at = 0, misses = 0, piece = PIECE;
-  const began = Date.now();
+  if (half) { id = half.id; at = Math.min(half.at, file.size - 1); piece = 1; }  // one byte first: the reply says how much really arrived
+  let began = Date.now(), from = at;
+  const tell = sent => {
+    const gone = Date.now() - began, left = Math.round(gone / Math.max(1, sent - from) * (file.size - sent) / 1000);
+    progress(sent / file.size, (left > 5 && gone > 4000 ? 'About ' + (left < 60 ? left + ' seconds' : Math.ceil(left / 60) + ' min') + ' left. ' : '') + 'Uploading');
+  };
   while (!id || at < file.size) {
     let body, r, got;
     try { body = await file.slice(at, at + piece).arrayBuffer(); }
@@ -420,29 +454,34 @@ async function sendFile(file, turn, progress) {
     if (turn !== sendTurn) { throw new Error('replaced'); }
     const sent = Date.now();
     try {
-      r = await fetch('/manual-video/part?' + new URLSearchParams({id: id, offset: at, total: file.size, name: file.name}), {method: 'POST', body: body});
-      got = await r.json();
-      if (r.status >= 500) { throw new TypeError('server'); }
+      r = await sendPiece('/manual-video/part?' + new URLSearchParams({id: id, offset: at, total: file.size, name: file.name}), body, n => {
+        if (piece > 1) { tell(at + n); } });
+      got = r.got;
     } catch (err) {
       misses += 1; piece = PIECE;
       if (misses > 30) { throw new Error('The connection keeps dropping. Try again on Wi-Fi.'); }
       progress(at / file.size, 'Connection lost. Waiting to carry on'); await pause(Math.min(1000 * misses, 8000)); continue;
     }
-    if (!r.ok) { throw new Error(got.message); }
+    if (r.status !== 200) { throw new Error(got.message); }
     if (got.size > at) { misses = 0; } else if (++misses > 30) { throw new Error('The upload got stuck. Choose the video again.'); }
-    id = got.id; at = got.size;
+    if (piece === 1) { piece = PIECE; began = Date.now(); from = got.size; }
+    id = got.id; at = got.size; setHalf(key, id && {id: id, at: at, size: file.size, name: file.name, when: Date.now()});
     // A pause after every piece wastes time: send bigger ones while each still takes only a few seconds.
     if (Date.now() - sent < 4000) { piece = Math.min(piece * 2, 16 * PIECE); }
-    const left = Math.round((Date.now() - began) / at * (file.size - at) / 1000);
-    progress(at / file.size, (left > 5 && Date.now() - began > 4000 ? 'About ' + (left < 60 ? left + ' seconds' : Math.ceil(left / 60) + ' min') + ' left. ' : '') + 'Uploading');
+    tell(at);
   }
   return id;
+}
+function sendingBar(part) {  // shown on every tab, so you always know it is still going
+  const el = document.getElementById('sending');
+  el.hidden = part === null;
+  if (part !== null) { el.textContent = 'Uploading ' + Math.round(100 * part) + '%. Keep this page open.'; }
 }
 function showFiles(form) {
   const files = Array.from(form.file.files), box = form.querySelector('.picked'), bar = form.querySelector('progress');
   const turn = ++sendTurn, name = files.length === 1 ? files[0].name : files.length + ' files';
   form.querySelector('.several').style.display = files.length > 1 ? '' : 'none';
-  box.className = 'picked'; box.textContent = ''; bar.hidden = true; sending = null; window.uploading = false;
+  box.className = 'picked'; box.textContent = ''; bar.hidden = true; sending = null; window.uploading = false; sendingBar(null);
   if (!files.length) { return; }
   const bad = files.find(f => !/\\.(mp4|mov|mkv|webm|m4v|jpe?g|png|webp)$/i.test(f.name));
   if (bad) { form.file.value = ''; box.className = 'picked bad'; box.textContent = bad.name + ' is not a video. Choose another one.'; return; }
@@ -450,23 +489,26 @@ function showFiles(form) {
   let before = 0;
   bar.hidden = false; bar.value = 0; window.uploading = true; keepAwake();
   sending = (async () => {
-    const ids = [];
+    const ids = [], keys = [];
     for (const f of files) {
       ids.push(await sendFile(f, turn, (part, word) => { if (turn !== sendTurn) { return; }
-        bar.value = (before + part * f.size) / all; box.textContent = word + ' ' + name + ': ' + Math.round(100 * bar.value) + '%'; }));
+        bar.value = (before + part * f.size) / all; box.textContent = word + ' ' + name + ': ' + Math.round(100 * bar.value) + '%'; sendingBar(bar.value); }, keys));
       before += f.size;
     }
+    ids.keys = keys;
     return ids;
   })();
   sending.then(() => { if (turn === sendTurn) { box.className = 'picked good'; box.textContent = '\\u2713 ' + name; } },
     err => { if (turn === sendTurn) { box.className = 'picked bad'; box.textContent = err.message; form.file.value = ''; sending = null; } })
-    .then(() => { if (turn === sendTurn) { bar.hidden = true; window.uploading = false; if (awake) { awake.release(); awake = null; } } });
+    .then(() => { if (turn === sendTurn) { bar.hidden = true; window.uploading = false; sendingBar(null); if (awake) { awake.release(); awake = null; } } });
 }
 // Buttons instead of a menu and typing
 function syncButtons(form) {
-  form.querySelectorAll('.pills button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === form.campaign.value));
+  form.querySelectorAll('.pills button[data-id]').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === form.campaign.value));
+  form.querySelectorAll('.nums button').forEach(b => b.setAttribute('aria-pressed', b.dataset.n === form.count.value));
   form.querySelectorAll('.ideas button').forEach(b => b.setAttribute('aria-pressed', form.notes.value.includes(b.dataset.say)));
 }
+function howMany(btn) { btn.form.count.value = btn.dataset.n; syncButtons(btn.form); }
 function pickFor(btn) { btn.form.campaign.value = btn.dataset.id; syncButtons(btn.form); }
 function idea(btn) {
   const box = btn.form.notes, say = btn.dataset.say;
@@ -532,6 +574,20 @@ function sendVideo(form, btn) {
 let awake = null;
 function keepAwake() { if (navigator.wakeLock) { navigator.wakeLock.request('screen').then(l => { awake = l; }).catch(() => {}); } }
 document.addEventListener('visibilitychange', () => { if (window.uploading && document.visibilityState === 'visible') keepAwake(); });
+// Another page opens in its own tab while a video is being sent, so the upload is not lost.
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href]');
+  if (a && a.origin === location.origin && !a.hasAttribute('download') && (a.pathname !== location.pathname || a.search !== location.search)) {
+    if (window.uploading) { a.target = '_blank'; } else if (a.target === '_blank') { a.removeAttribute('target'); }
+  }
+}, true);
+document.addEventListener('DOMContentLoaded', () => {
+  const box = document.querySelector('#own-video .picked'), last = Object.values(halves()).sort((x, y) => y.when - x.when)[0];
+  if (box && last && !box.textContent && Date.now() - last.when < 864e5) {
+    box.className = 'picked'; box.textContent = (last.at < last.size ? 'Your last video stopped at ' + Math.floor(100 * last.at / last.size) + '%.' : 'Your last video is all sent, but no clips were started.')
+      + ' Choose it again and it carries on from there.';
+  }
+});
 window.addEventListener('beforeunload', e => { if (window.uploading) { e.preventDefault(); e.returnValue = ''; } });
 async function submitVideo(form, btn) {
   const status = form.querySelector('.status'), files = Array.from(form.file.files), link = form.url.value.trim();
@@ -550,7 +606,8 @@ async function submitVideo(form, btn) {
         batch: combine && (files.length > 1 || /\\.(jpe?g|png|webp)$/i.test(files[i].name)) ? batch : '', last: i === files.length - 1 ? '1' : ''});
       const r = await fetch('/manual-video/upload?' + q, {method: 'POST'});
       reply = await r.json();
-      if (!r.ok) { throw new Error(reply.message); }
+      if (!r.ok) { if (r.status < 500) { ids.keys.forEach(k => setHalf(k, null)); } throw new Error(reply.message); }
+      setHalf(ids.keys[i], null);
     }
     window.uploading = false;
     location.href = '/?notice=' + encodeURIComponent(reply.message || 'Uploaded.');
@@ -922,15 +979,17 @@ def _own_video(conn, settings: Settings) -> str:
     few = len(live) <= 6  # a tap on a name beats opening a menu
     pills = "".join(f'<button type="button" data-id="{e(c.id)}" aria-pressed="{"true" if len(live) == 1 else "false"}" onclick="pickFor(this)">'
                     f'{"My own clips" if c.personal else e(c.name)}</button>' for c in live) if few else ""
-    campaign = ('<label class="who">Who is it for? <small><a href="#campaigns">add or remove</a></small></label>'
+    campaign = ('<label class="who step">2. Who is it for? <small><a href="#campaigns">add or remove</a></small></label>'
                 + (f'<div class="pills">{pills}</div>' if few else "") +
                 f'<select name="campaign" style="width:100%;font:inherit;padding:11px"{" hidden" if few else ""}>{options}</select>')
     ideas = '<div class="ideas">' + "".join(
         f'<button type="button" data-say="{say}" aria-pressed="false" onclick="idea(this)">{icon} {word}</button>' for icon, word, say in (
             ("&#128514;", "Funny", "Use the funny parts."), ("&#128293;", "Action", "Use the most action."),
             ("&#128558;", "Surprising", "Use the surprising parts."), ("&#128172;", "Best lines", "Use the best things said."))) + '</div>'
-    count = ('<label>How many different clips?</label>'
-             '<select name="count" style="width:100%;font:inherit;padding:9px">'
+    nums = "".join(f'<button type="button" data-n="{n}" aria-pressed="{"true" if n == 2 else "false"}" onclick="howMany(this)">{n}</button>'
+                   for n in range(1, manual.MAX_VIDEOS + 1))
+    count = ('<label class="step">3. How many clips do you want?</label><div class="pills nums">' + nums + '</div>'
+             '<select name="count" hidden>'
              + "".join(f'<option value="{n}"{" selected" if n == 2 else ""}>{n}</option>' for n in range(1, manual.MAX_VIDEOS + 1))
              + '</select>')
     review = ('<label style="margin-top:10px"><input type="checkbox" name="review" checked> Let me watch each clip before '
@@ -960,20 +1019,21 @@ def _own_video(conn, settings: Settings) -> str:
         '<section id="own-video"><h2 style="font-size:20px;color:var(--text)">Make clips from a video</h2>' + queue_html +
         '<form onsubmit="return sendVideo(this, this.querySelector(\'button[type=submit]\'))">'
         '<input type="file" name="file" id="video-file" class="hide-file" multiple onchange="showFiles(this.form)">'
+        '<div class="step">1. Your video</div>'
         '<div class="pick"><label for="video-file"><b>&#127909;</b>Choose a video</label>'
         '<button type="button" onclick="pasteVideo(this.form)"><b>&#128279;</b>Paste a link</button></div>'
         '<div class="picked good" role="status" style="margin-top:6px;font-weight:600;overflow-wrap:anywhere"></div>'
         '<progress max="1" value="0" hidden></progress>'
         '<input type="url" name="url" placeholder="Paste the video link here" inputmode="url" oninput="showLink(this.form)" '
-        'style="margin-top:8px;display:none"><div class="linknote bad"></div>' + several + campaign +
-        '<label>What do you want? <small>(or leave it empty)</small></label>' + ideas +
+        'style="margin-top:8px;display:none"><div class="linknote bad"></div>' + several + campaign + count +
+        '<div class="muted status" style="margin:6px 0"></div>'
+        f'<button class="primary" type="submit" {BIG}>Make clips</button>'
+        '<details class="extra" style="margin-top:14px"><summary>Want something special? (optional)</summary>'
+        '<label>Say or tap what you want</label>' + ideas +
         '<textarea name="notes" rows="2" maxlength="1500" oninput="syncButtons(this.form)" onchange="understand(this.form)" '
         'placeholder="Make 3 clips, 20 seconds each. Use the funny parts."></textarea>' + TALK +
         '<div class="heard" role="status" style="margin-top:8px"></div>'
-        + like + '<div class="muted status" style="margin:6px 0"></div>'
-        f'<button class="primary" type="submit" {BIG}>Make clips</button>'
-        '<details style="margin-top:14px"><summary>More choices</summary>'
-        + count + seconds + caption + names + review + '</details></form>'
+        + seconds + review + caption + names + '</details>' + like + '</form>'
         + UPLOAD_JS + '</section>')
 
 

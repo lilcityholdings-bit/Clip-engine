@@ -283,8 +283,8 @@ Red numbers on Clips and Links count what needs you. A link to a section in anot
 
 ## Talk to it (voice mode) and the three-tap Add screen
 
-This replaces the Add form described above. The Add tab shows **Choose a video**, **Paste a link**, **Who is it for?**, one box
-for what you want, **Tap and talk**, and **Make clips**. Everything else is under **More choices**.
+This replaces the Add form described above. The Add tab shows **1. Your video**, **2. Who is it for?**, **3. How many clips do you want?**
+and **Make clips**. Ideas, **Tap and talk**, length and captions come after it. Everything else is optional, under **Want something special?**.
 
 - **Tap and talk** uses the browser's own speech recognition (`SpeechRecognition`; Chrome on Android, Safari on iPhone). It is
   free and needs no account. The phone's browser company turns the speech into text (Chrome sends the sound to Google); this
@@ -363,8 +363,9 @@ This replaces the five-tab layout above.
 
 ## Uploads that survive a bad connection, and the new look
 
-- A video starts uploading the moment it is picked, in 2 MB pieces (`POST /manual-video/part`), while you say what you want. A dropped
-  connection waits and carries on from the last piece. Pieces that are never finished are deleted by the daily cleanup.
+- A video starts uploading the moment it is picked, in pieces that grow from 2 to 32 MB (`POST /manual-video/part`). A dropped
+  connection waits and carries on. If the page is closed part-way, choosing the same video again within a day carries on where it
+  stopped (the phone keeps a fingerprint of the video, not the video). A bar above the tabs shows how far it is. Pieces that are never finished are deleted by the daily cleanup.
 - **Who is it for?** and **What do you want?** are buttons to tap; talking and typing still work.
 - Words on the clips use Montserrat ExtraBold, shipped in `clip_engine/fonts/` with its license (SIL OFL 1.1), and each group pops in.
 - Colours, corners and shadows are set once at the top of `PAGE` in `clip_engine/dashboard.py`, for light and dark phones.
