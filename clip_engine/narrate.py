@@ -173,7 +173,8 @@ def _write(conn: sqlite3.Connection, settings: Settings, clip_id: int, claude) -
             left.unlink()
         work.rmdir()
     about = "; ".join(x for x in (campaign.label, campaign.niche, campaign.rules) if x) if campaign else ""
-    script = clean_script(ai.write_narration(claude, frames, seconds, word_limit(seconds), about, row["title"], info(conn, clip_id)["script"]))
+    script = clean_script(ai.write_narration(claude, frames, seconds, word_limit(seconds), about, row["title"], info(conn, clip_id)["script"],
+                                             row["hook_text"] or ""))
     if not script:
         raise NarrationError("I couldn't think of anything true to say about this one. Write it yourself, or tell me what it is about.")
     return script

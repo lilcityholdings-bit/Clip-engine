@@ -673,6 +673,24 @@ def _visual_clips(claude, video: Path, src: sources.Source, item: dict | None, s
              "score": None} for a, b in spans], False
 
 
+def hooks_allowed(campaign: campaigns.Campaign | None) -> bool:
+    """Whether our own big words may open the video. With approved captions, only when the owner said so."""
+    return campaign is None or not campaign.approved_captions or campaign.own_words
+
+
+def _opening(claude, video: Path, clip: dict, rules: str, work: Path) -> str:
+    """Opening words for a clip that has none yet, such as a video built from several files. Without Claude's answer it goes out with none, as before."""
+    length = clip["end"] - clip["start"]
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        times = [clip["start"] + t for t in (0.2, min(1.5, length / 6), *(length * f for f in (0.3, 0.5, 0.7, 0.9)))]
+        frames = [(t - clip["start"], media.frame_at(video, work / "open.jpg", t)) for t in times]
+        return ai.opening_words(claude, frames, clip["title"], rules)
+    except Exception:
+        log.exception("could not write opening words for %s", clip["title"])
+        return ""
+
+
 def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work: Path, duration: float, **limits) -> list[dict]:
     """Have Claude watch the rough cuts before any is made. Without its answer the first choice stands."""
     count = limits["count"]
@@ -943,7 +961,11 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             _note(conn, f'No speech was found in "{src.title}", so there was nothing to pick clips from.')
             finished = True
             return 0
+        if arms["format"] == "short" and hooks_allowed(campaign) and not (look and look["hook"] == "none"):
+            # Every short opens on a hook: one that has none by now (mixed from several files, or a fallback cut) gets one.
+            clips = [c if (c.get("hook_text") or "").strip() else {**c, "hook_text": _opening(claude, video, c, rules, work)} for c in clips]
         _step(conn, 4, "making the clips")
+        no_hook = False
         taken: list[tuple[float, float]] = list(have)  # the footage of the clips made so far: each must be different
         for clip in clips:
             if queued >= remaining:
@@ -964,6 +986,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 # or on-screen hook text of our own, and don't treat its repeats as spam.
                 clip = {**clip, "title": fixed.split("\n")[0][:100], "description": fixed, "tags": [], "hashtags": [],
                         "hook_text": clip.get("hook_text", "") if campaign.own_words else ""}
+                no_hook = not campaign.own_words
             elif not job.whole:  # videos made together are different on purpose
                 twin = policy.near_duplicate(clip["title"], recent)
                 if twin and not (job.item or {}).get("redo"):  # a clip you asked to have redone may sound like its sister
@@ -1034,6 +1057,9 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             why = (f"only {remaining} more could be made today (the daily limit is {daily_clip_limit(conn, settings)})"
                    if remaining < asked else f"only {queued} part{'s were' if queued > 1 else ' was'} good enough")
             _note(conn, f"You asked for {asked}, but {why}. {db.get(conn, 'produce_note', '')}".strip())
+        if queued and no_hook:
+            _note(conn, f"{db.get(conn, 'produce_note', '')} No hook is on the screen, because this campaign has it turned off. If its "
+                        "rules allow your own words on the video, open the campaign and tick \"Start with a big hook on the screen\".".strip())
         if not queued:
             _note(conn, f'No moment in "{src.title}" was strong enough to post. Try a different video.')
     except Exception as exc:

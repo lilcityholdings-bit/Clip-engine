@@ -1167,7 +1167,7 @@ def _campaign_form(values: dict | None, editing: bool, open_form: bool) -> str:
 <textarea name="approved_captions" placeholder="first look at the new drone @brand #ad">{e(captions)}</textarea>
 <label><input type="checkbox" name="one_caption"{one_caption}> The box above is one caption with several lines</label>
 <label><input type="checkbox" name="allow_narration"{" checked" if v.get("allow_narration") in (True, "on") else ""}> A voice over the video is allowed (check its rules first)</label>
-<label><input type="checkbox" name="own_words"{" checked" if v.get("own_words") in (True, "on") else ""}> Opening words on the video are allowed too</label>
+<label><input type="checkbox" name="own_words"{" checked" if not v or v.get("own_words") in (True, "on") else ""}> Start with a big hook on the screen <small>the first 3 seconds; it helps people stop and watch. Untick it if the campaign says no added words</small></label>
 <label>Disclosure on its own line <small>only if the campaign says the #Ad must sit alone on the line right after the caption, as the first hashtag; type it here, e.g. #Ad. The engine then writes: caption, that line, then at most 2 related hashtags, with no credit or other lines</small></label>
 <input type="text" name="disclosure_line" placeholder="#Ad" value="{val("disclosure_line")}">
 <label>Required in every caption <small>tags or @mentions the campaign asks for</small></label>

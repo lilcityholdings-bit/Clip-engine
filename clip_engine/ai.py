@@ -53,6 +53,10 @@ OPENING_RULES = (
 )
 
 
+BEFORE_AFTER = ("If two pieces are the before and the after of the same thing, keep them in one video, the before first and the after "
+                "right behind it: the change is the payoff. ")
+
+
 class ClaudeRefused(RuntimeError):
     pass
 
@@ -430,7 +434,7 @@ def arrange_pieces(client: anthropic.Anthropic, pieces: list[tuple[str, bytes]],
         f"for this paid campaign: {brief}\n"
         "Each piece is a photo or a video clip; you see one frame of each. Decide the order that tells the clearest, "
         "most watchable story: open on the strongest, most eye-catching shot (the viewer decides in the first second), "
-        "group related shots, build to the product or payoff, and end on a clean shot. "
+        "group related shots, build to the product or payoff, and end on a clean shot. " + BEFORE_AFTER +
         "Drop a piece only if it is clearly unusable: blurry, nearly black, an accidental shot, a near-duplicate of "
         "another piece (keep the better one), or showing another app's watermark. Keep everything else.")}]
     for i, (label, jpeg) in enumerate(pieces):
@@ -477,25 +481,45 @@ def caption_from_frames(client: anthropic.Anthropic, frames: list[bytes], brief:
     return captions
 
 
+def opening_words(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], title: str, rules: str = "") -> str:
+    """The big on-screen words for the first 3 seconds of a video that is already cut (one built from several files)."""
+    content: list[dict] = [{"type": "text", "text": (
+        "Write the big words shown on screen for the first 3 seconds of this finished short vertical video. You see stills from it, in "
+        "order. Think of five different ones, then give the one most likely to make a stranger stop and watch to the end. It must "
+        "fit the first picture and be true to what the video shows. No emoji, no hashtags. Reply with empty text only if the rules forbid "
+        f"on-screen words.\nCaption of the video: {title}\n\n" + OPENING_RULES
+        + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))}]
+    for at, jpeg in frames:
+        content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
+    words = _json_call(client, content, _object(hook_text=TEXT), effort="medium")["hook_text"]
+    return " ".join(words.split())[:60]
+
+
 def write_narration(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], seconds: float, most_words: int, about: str,
-                    title: str, wish: str = "") -> str:
+                    title: str, wish: str = "", on_screen: str = "") -> str:
     """What a voice could say over a finished clip. Only what the pictures, the title and the owner's words support."""
     content: list[dict] = [{"type": "text", "text": (
         f"Write the words a narrator says over this {seconds:.0f} second social clip. You see stills from it, in order.\n"
         f"- At most {most_words} words, so they can be spoken in that time. Fewer is fine.\n"
-        "- The first sentence names the subject and a conflict or surprise the clip really has; the rest explains it. End on a point, "
-        "with no 'follow for more'.\n"
+        "- The first sentence is the hook, at most 10 words. It drops the viewer into the conflict, danger, surprise or change you see, and "
+        "leaves a question open. Never start with the name of a game, app or brand, 'In this video', a greeting or a plain description "
+        "of the scene.\n"
+        "- Every next sentence raises the stakes or moves toward the answer; cut any that only describes what is already visible. The "
+        "payoff comes near the end, then one short line with the name and code if the campaign has them. No 'follow for more'.\n"
+        "- openings: first write three clearly different first sentences. script: start with the strongest of them.\n"
         "- Easy, spoken words and short sentences. Match what is on screen at that moment.\n"
         "- Say only what the pictures, the title or the owner's words below support. Never invent story, names, numbers, prices, "
         "features or results, and never speak as a real person who used something.\n"
         "- Plain sentences only: no emojis, hashtags, stage directions, quotation marks or headings.\n"
         "- If you can't say anything true and useful, reply with empty text.\n"
+        f"{OPENING_RULES}\n"
         f"Title of the clip: {title}"
+        + (f"\nWords already on screen at the start (add to them, don't repeat them): {on_screen}" if on_screen else "")
         + (f"\nThe campaign and its rules (they win over everything above): {about}" if about else "")
         + (f"\nWhat the owner wants said, or an earlier version to improve: {wish}" if wish else ""))}]
     for at, jpeg in frames:
         content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
-    return _json_call(client, content, _object(script={"type": "string"}), effort="medium")["script"]
+    return _json_call(client, content, _object(openings={"type": "array", "items": TEXT}, script=TEXT), effort="medium")["script"]
 
 
 VIDEOS_SCHEMA = {
@@ -530,7 +554,7 @@ def plan_videos(client: anthropic.Anthropic, pieces: list[tuple[str, bytes]], br
         f"{count} videos, each about 15 to 30 seconds of material, each telling its own clear story. Use each piece "
         "in at most one video, so the videos look different from one another, and give each a similar amount of "
         "material. Within a video put the strongest, most eye-catching shot first, group related shots, and end "
-        "on a clean shot. Drop a piece only if it is clearly unusable: blurry, nearly black, an accidental shot, a "
+        "on a clean shot. " + BEFORE_AFTER + "Drop a piece only if it is clearly unusable: blurry, nearly black, an accidental shot, a "
         "near-duplicate of another piece (keep the better one), or showing another app's watermark. "
         "Give each video a short caption of at most 80 characters that says plainly and truthfully what the "
         "viewer sees. Describe only what is visible: no claims, facts, stats or dates, no hashtags, no mentions, no "
