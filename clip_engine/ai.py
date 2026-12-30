@@ -477,6 +477,27 @@ def caption_from_frames(client: anthropic.Anthropic, frames: list[bytes], brief:
     return captions
 
 
+def write_narration(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], seconds: float, most_words: int, about: str,
+                    title: str, wish: str = "") -> str:
+    """What a voice could say over a finished clip. Only what the pictures, the title and the owner's words support."""
+    content: list[dict] = [{"type": "text", "text": (
+        f"Write the words a narrator says over this {seconds:.0f} second social clip. You see stills from it, in order.\n"
+        f"- At most {most_words} words, so they can be spoken in that time. Fewer is fine.\n"
+        "- The first sentence names the subject and a conflict or surprise the clip really has; the rest explains it. End on a point, "
+        "with no 'follow for more'.\n"
+        "- Easy, spoken words and short sentences. Match what is on screen at that moment.\n"
+        "- Say only what the pictures, the title or the owner's words below support. Never invent story, names, numbers, prices, "
+        "features or results, and never speak as a real person who used something.\n"
+        "- Plain sentences only: no emojis, hashtags, stage directions, quotation marks or headings.\n"
+        "- If you can't say anything true and useful, reply with empty text.\n"
+        f"Title of the clip: {title}"
+        + (f"\nThe campaign and its rules (they win over everything above): {about}" if about else "")
+        + (f"\nWhat the owner wants said, or an earlier version to improve: {wish}" if wish else ""))}]
+    for at, jpeg in frames:
+        content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
+    return _json_call(client, content, _object(script={"type": "string"}), effort="medium")["script"]
+
+
 VIDEOS_SCHEMA = {
     "type": "object",
     "properties": {

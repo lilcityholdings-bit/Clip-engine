@@ -59,6 +59,7 @@ class Campaign:
     allow_music: bool = True  # False if the program forbids adding background music
     approved_captions: list[str] = field(default_factory=list)  # if set, a clip's caption is one of these, word for word, and nothing else
     paid_label: bool = True  # False if the program forbids the platforms' own paid-promotion / paid-partnership switches
+    allow_narration: bool = False  # the owner checked that the rules allow a voice over the footage
     own_words: bool = False  # with approved captions: opening words on the video are still allowed
     trim_start: float = 0.0  # seconds cut from the start of every source video (rating cards, intros)
     trim_end: float = 0.0    # seconds cut from the end of every source video (logos, end cards)
@@ -247,6 +248,7 @@ def from_form(form: dict[str, str], platforms: list[str]) -> Campaign:
         allow_music=form.get("allow_music") == "on",
         approved_captions=approved_captions(form.get("approved_captions", ""), form.get("one_caption") == "on"),
         own_words=form.get("own_words") == "on",
+        allow_narration=form.get("allow_narration") == "on",
         disclosure_line=_disclosure(form.get("disclosure_line", "")),
         trim_start=_seconds(form.get("trim_start", ""), "Skip at the start"),
         trim_end=_seconds(form.get("trim_end", ""), "Skip at the end"),

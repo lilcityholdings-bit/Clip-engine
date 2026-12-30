@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # the Anthropic library takes ~45 MB; only the clip-making process needs it
     import anthropic
 
-from . import ai, campaigns, db, example, manual, media, moments, overlays, policy, sources, strategy, trends
+from . import ai, campaigns, db, example, manual, media, moments, narrate, overlays, policy, sources, strategy, trends
 from .config import Settings
 from .db import clips_today, posts_today
 from .layout import Layout
@@ -582,6 +582,7 @@ def delete_clip_video(conn: sqlite3.Connection, clip_id: int) -> None:
     delete_clip(conn, clip_id)
     row = conn.execute("SELECT file_path FROM clips WHERE id = ?", (clip_id,)).fetchone()
     if row and row["file_path"]:
+        narrate.forget(conn, Path(row["file_path"]).parent, clip_id)
         Path(row["file_path"]).unlink(missing_ok=True)
         conn.execute("UPDATE clips SET file_path = NULL WHERE id = ?", (clip_id,))
         conn.commit()
@@ -1124,6 +1125,7 @@ def cleanup_files(conn: sqlite3.Connection) -> None:
         " (SELECT 1 FROM posts WHERE posts.clip_id = clips.id AND posts.status = 'posted'))", (f"-{REPOST_DAYS} days",)
     ).fetchall()
     for r in rows:
+        narrate.forget(conn, Path(r["file_path"]).parent, r["id"])
         Path(r["file_path"]).unlink(missing_ok=True)
         conn.execute("UPDATE clips SET file_path = NULL WHERE id = ?", (r["id"],))
     conn.commit()
@@ -1184,7 +1186,8 @@ def cleanup_orphans(conn: sqlite3.Connection, settings: Settings, now: float | N
             keep.add(waiting.resolve())
     for batch in manual._batches(conn).values():
         keep.update(Path(f).resolve() for f in batch["files"])
-    keep.update(Path(r[0]).resolve() for r in conn.execute("SELECT file_path FROM clips WHERE file_path IS NOT NULL"))
+    for column in ("file_path", "plain_path"):
+        keep.update(Path(r[0]).resolve() for r in conn.execute(f"SELECT {column} FROM clips WHERE {column} IS NOT NULL"))
 
     removed = 0
 

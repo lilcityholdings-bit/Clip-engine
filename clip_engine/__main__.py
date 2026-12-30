@@ -4,6 +4,7 @@ python -m clip_engine run        # run forever: dashboard + scheduler (what Rail
 python -m clip_engine produce    # one production cycle
 python -m clip_engine publish    # post everything that's due
 python -m clip_engine score      # one scoring cycle
+python -m clip_engine narrate ID write|make  # words or a voice for one clip (the dashboard starts this)
 python -m clip_engine report     # what the strategy has learned, earnings, links to submit
 """
 import logging
@@ -14,7 +15,7 @@ import time
 
 import requests
 
-from . import dashboard, db, manual, pipeline, platforms, strategy
+from . import dashboard, db, manual, narrate, pipeline, platforms, strategy
 from .config import Settings
 from . import youtube
 from .youtube import YouTube
@@ -145,6 +146,8 @@ def main(argv: list[str]) -> int:
     settings = Settings()
     conn = db.connect(settings.db_path)
 
+    if command == "narrate":
+        return 0 if narrate.run(conn, settings, int(argv[2]), argv[3]) else 1
     if command == "report":
         print("What works (higher score = more views/earnings):")
         for row in strategy.leaderboard(conn):

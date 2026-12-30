@@ -79,6 +79,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     _migrate_posts(conn)
     _add_column(conn, "clips", "why", "TEXT")  # why Claude picked this moment, shown when you decide
+    _add_column(conn, "clips", "narration", "TEXT")  # JSON, see narrate.py
+    _add_column(conn, "clips", "plain_path", "TEXT")  # the clip without its narration, so that can be changed
     return conn
 
 

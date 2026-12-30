@@ -26,6 +26,10 @@ Passwords live in Google Password Manager under littlecitydigital@gmail.com, nev
 ## Content sources and licenses
 
 - Font on the clips: Montserrat ExtraBold, SIL Open Font License 1.1 (free for commercial use; the license travels with the app in `clip_engine/fonts/`).
+- Narration voice: Kokoro-82M (the `onnx-community/Kokoro-82M-v1.0-ONNX-timestamped` files), Apache License 2.0, free for commercial use. Downloaded once to
+  `DATA_DIR/voice`, pinned to one version and checked by fingerprint in `clip_engine/speech.py`. No account or bill.
+- `espeak-ng` (GPL-3.0) works out how words sound. It is an unmodified system program installed by the Dockerfile and started as a separate
+  process, like `ffmpeg`; none of its code is in this repo.
 - Background music: only tracks licensed for monetized social use, stored in `/data/music`. Record each track's license source here.
 
 - Internet Archive curated collections: `prelinger`, `feature_films`, `fedflix`, `nasa`, `usgovernmentdocuments`.

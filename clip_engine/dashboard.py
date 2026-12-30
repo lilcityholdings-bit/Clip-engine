@@ -44,8 +44,9 @@ from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from . import campaigns, db, example, manual, overlays, pipeline, policy, strategy, youtube
+from . import campaigns, db, example, manual, narrate, overlays, pipeline, policy, strategy, youtube
 from .config import Settings
+from .speech import VOICES
 
 log = logging.getLogger(__name__)
 MEDIA_RE = re.compile(r"^/media/([0-9a-f]{32})\.mp4$")
@@ -992,6 +993,7 @@ def _campaign_form(values: dict | None, editing: bool, open_form: bool) -> str:
 <label>Approved captions <small>only if the campaign supplies them: one per line. The engine uses one exactly as written and adds nothing else to it (no hashtags, links or credit lines)</small></label>
 <textarea name="approved_captions" placeholder="first look at the new drone @brand #ad">{e(captions)}</textarea>
 <label><input type="checkbox" name="one_caption"{one_caption}> The box above is one caption with several lines</label>
+<label><input type="checkbox" name="allow_narration"{" checked" if v.get("allow_narration") in (True, "on") else ""}> A voice over the video is allowed (check its rules first)</label>
 <label><input type="checkbox" name="own_words"{" checked" if v.get("own_words") in (True, "on") else ""}> Opening words on the video are allowed too</label>
 <label>Disclosure on its own line <small>only if the campaign says the #Ad must sit alone on the line right after the caption, as the first hashtag; type it here, e.g. #Ad. The engine then writes: caption, that line, then at most 2 related hashtags, with no credit or other lines</small></label>
 <input type="text" name="disclosure_line" placeholder="#Ad" value="{val("disclosure_line")}">
@@ -1088,7 +1090,7 @@ def campaign_checklist(campaign) -> list[str]:
     if campaign.approved_captions:
         items.append("Don't change the caption: the campaign wants it word for word.")
     if not campaign.allow_music:
-        items.append("Don't add any sound or music.")
+        items.append("Don't add any other sound or music." if campaign.allow_narration else "Don't add any sound or music.")
     items.append("Don't switch on Paid partnership, Branded content or any ad option, and don't boost the post."
                  if not campaign.paid_label else "Switch on the app's paid-partnership label.")
     items.append("Everyone can view the post, and likes are visible.")
@@ -1280,7 +1282,97 @@ def status_page(conn, settings: Settings) -> str:
             f'</main></body></html>')
 
 
-def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
+NARRATE_JS = """<script>
+(function () {
+  var form = document.getElementById('narrate'); if (!form) return;
+  var box = form.notes, note = form.querySelector('.fit'), most = +form.dataset.most, rec = null, video = document.querySelector('video');
+  window.countWords = function () {
+    var n = (box.value.match(/\\S+/g) || []).length;
+    note.textContent = n + ' of about ' + most + ' words'; note.className = 'fit ' + (n > most * 1.15 ? 'bad' : 'muted');
+  };
+  box.addEventListener('input', window.countWords); setInterval(window.countWords, 1000); window.countWords();
+  window.pickVoice = function (btn) {
+    form.voice.value = btn.dataset.voice;
+    form.querySelectorAll('[data-voice]').forEach(function (b) { b.setAttribute('aria-pressed', b === btn); });
+    form.querySelector('.mine').hidden = btn.dataset.voice !== 'me'; form.querySelector('.script').hidden = btn.dataset.voice === 'me';
+  };
+  window.record = function (btn) {
+    var say = form.querySelector('.recnote');
+    if (rec) { rec.stop(); return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) { say.textContent = 'This browser can\\u2019t record. Open this page in Chrome.'; return; }
+    navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}).then(function (mic) {
+      var parts = [], timer; rec = new MediaRecorder(mic);
+      rec.ondataavailable = function (ev) { if (ev.data.size) parts.push(ev.data); };
+      rec.onstop = function () {
+        clearTimeout(timer); mic.getTracks().forEach(function (t) { t.stop(); }); window.listening = null;
+        video.pause(); video.muted = false; btn.textContent = 'Record again'; btn.classList.remove('on');
+        var sound = new Blob(parts, {type: rec.mimeType}), play = form.querySelector('audio'); rec = null;
+        play.src = URL.createObjectURL(sound); play.hidden = false; say.textContent = 'Saving...';
+        fetch('/clip/voice?id=' + document.getElementById('id_').value, {method: 'POST', body: sound}).then(function (r) { return r.json().then(function (got) {
+          if (!r.ok) throw new Error(got.message); say.textContent = 'Saved. Listen to it, then tap Add it to the clip.'; form.dataset.recorded = '1'; }); })
+          .catch(function (err) { say.textContent = err instanceof TypeError ? 'No connection. Record it again.' : err.message; });
+      };
+      video.muted = true; video.currentTime = 0; video.play(); rec.start(); window.listening = rec;
+      btn.classList.add('on'); btn.textContent = '\\u25cf Recording... tap when done'; say.textContent = 'Talk while the clip plays.';
+      timer = setTimeout(function () { if (rec) rec.stop(); }, +form.dataset.seconds * 1000);
+    }).catch(function () { say.textContent = 'The microphone is off for this page. Tap the icon left of the web address, then Permissions, and turn on Microphone.'; });
+  };
+})();
+</script>"""
+
+
+def _narration(conn, c: dict, camp, problem: str) -> str:
+    """On a clip that hasn't gone out yet: have a voice say something over it."""
+    if not c["has_video"] or c["state"] not in ("waiting", "approved") or any(p["status"] == "posted" for p in c["posts"]):
+        return ""
+    e = html.escape
+    title = '<h2 style="font-size:20px;color:var(--text)">Narration</h2>'
+    got = narrate.info(conn, c["id"])
+    if c["campaign_id"] and not (camp and narrate.allowed(camp)):
+        return ('<details class="fold" id="narration"><summary>&#127908; Add narration</summary><p>Narration is off for this campaign, because '
+                'some campaigns don\'t allow added sound. Read its rules first. If a voice is allowed, open the campaign, tick '
+                '<b>A voice over the video is allowed</b> and save.</p>'
+                + (f'<a class="button" href="/?edit={e(quote(camp.id))}#campaign-form">Open the campaign</a>' if camp else "") + '</details>')
+    if got["state"] in ("writing", "making"):
+        words = "Writing the words" if got["state"] == "writing" else "Adding the voice"
+        return (f'<section id="narration">{title}<p role="status">{words}&hellip; This takes about a minute. The page updates by itself.</p>'
+                '<script>setTimeout(function () { location.replace(location.pathname + "#narration"); location.reload(); }, 5000);</script></section>')
+    path = conn.execute("SELECT file_path FROM clips WHERE id = ?", (c["id"],)).fetchone()["file_path"]
+    try:
+        seconds = narrate.media.duration(Path(path))
+    except Exception:
+        return ""
+    problem = problem or (got["message"] if got["state"] == "failed" else "")
+    done = got["state"] == "done"
+    voice = got["voice"] or next(iter(VOICES))
+    mine = voice == narrate.ME
+    voices = "".join(f'<button type="button" data-voice="{k}" aria-pressed="{"true" if k == voice else "false"}" onclick="pickVoice(this)">{e(name)}</button>'
+                     for k, name in [*VOICES.items(), (narrate.ME, "&#127908; My own voice")]).replace("&amp;#", "&#")
+    label = ('<p class="muted">When you post it, turn on the app\'s <b>AI-generated</b> label, because a computer made this voice.</p>'
+             if narrate.computer_voice(got) else "")
+    form = (
+        f'<form id="narrate" method="post" action="/clip/narrate" data-most="{narrate.word_limit(seconds)}" data-seconds="{seconds:.1f}">'
+        f'<input type="hidden" name="id" id="id_" value="{c["id"]}"><input type="hidden" name="voice" value="{voice}">'
+        f'<label>Who talks?</label><div class="pills">{voices}</div>'
+        f'<div class="script"{" hidden" if mine else ""}><label>What should it say?</label>'
+        f'<textarea name="notes" rows="4" maxlength="{narrate.MAX_SCRIPT}" placeholder="Type the words, or tap Write it for me.">{e(got["script"])}</textarea>'
+        f'<div class="fit muted"></div>{TALK}<button name="do" value="write" style="margin-top:8px">&#10024; Write it for me</button>'
+        '<p class="muted">You can type what it is about first. Check that every word is true before you add it.</p></div>'
+        f'<div class="mine"{"" if mine else " hidden"}><button type="button" onclick="record(this)" style="margin-top:10px">&#127908; Tap and record</button>'
+        '<p class="recnote muted" role="status">The clip plays without sound while you talk.</p><audio controls hidden style="width:100%"></audio></div>'
+        f'<label style="margin-top:10px"><input type="checkbox" name="words"{" checked" if got["words"] else ""}> Show the words on the clip</label>'
+        f'<button class="primary" name="do" value="make" {BIG}>{"Change it" if done else "Add it to the clip"}</button></form>')
+    alert = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
+    if done:
+        off = (f'<form method="post" action="/clip/narrate" style="margin-top:8px"><input type="hidden" name="id" value="{c["id"]}">'
+               '<button name="do" value="off">Take it off</button></form>')
+        return (f'<section id="narration">{title}<p class="good">The voice is on. Play the clip above to hear it.</p>{label}{alert}'
+                f'<details{" open" if problem else ""}><summary>Change it</summary>{form}</details>{off}</section>' + NARRATE_JS)
+    return (f'<details class="fold" id="narration"{" open" if problem or got["state"] else ""}><summary>&#127908; Add narration</summary>'
+            f'{alert}{form}</details>' + NARRATE_JS)
+
+
+def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "") -> str | None:
     """The page of one clip: the video, its caption, where it goes, and what you can do with it."""
     c = pipeline.clip_detail(conn, clip_id)
     if c is None:
@@ -1343,7 +1435,7 @@ def _clip_page(conn, settings: Settings, clip_id: int) -> str | None:
     return (CLIP_PAGE.replace("{title}", e(c["title"])).replace("{body}", (
         f'<p><a href="/#clips">&larr; Back to Your clips</a></p><h1>{e(c["title"])}</h1>'
         f'<div class="muted">{e(name)} &middot; {_clip_meta(c)}</div>'
-        f'<section>{video}</section>{decide}'
+        f'<section>{video}</section>{_narration(conn, c, camp, problem)}{decide}'
         # Post it shows the caption with a Copy button, so it isn't repeated above it
         + ("" if posting else f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>')
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
@@ -1684,7 +1776,7 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     return self._deny()
                 conn = db.connect(settings.db_path)
                 try:
-                    page = _clip_page(conn, settings, int(clip.group(1)))
+                    page = _clip_page(conn, settings, int(clip.group(1)), parse_qs(url.query).get("problem", [""])[0][:300])
                 finally:
                     conn.close()
                 if page is None:
@@ -1847,6 +1939,8 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                 return self._campaign_action()
             if self.path.startswith("/look/"):
                 return self._look_action()
+            if self.path.startswith("/clip/voice?"):
+                return self._take_voice()
             if self.path.startswith("/example/"):
                 return self._take_example()
             if self.path.startswith("/manual-video/part?"):
@@ -1908,6 +2002,21 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     pipeline.delete_clip_video(conn, int(self._form().get("id", ["0"])[0] or 0))
                 elif self.path == "/clip/delete":
                     pipeline.delete_clip(conn, int(self._form().get("id", ["0"])[0] or 0))
+                elif self.path == "/clip/narrate":
+                    form = {k: v[0] for k, v in self._form().items()}
+                    clip_id, do = int(form.get("id", "0") or 0), form.get("do", "")
+                    problem = ""
+                    try:
+                        if do == "off":
+                            narrate.take_off(conn, settings, clip_id)
+                        elif do == "write" and not os.environ.get("ANTHROPIC_API_KEY"):
+                            problem = "Add your Claude API key first, or write the words yourself."
+                        else:
+                            narrate.ask(conn, settings, clip_id, "write" if do == "write" else "make", form.get("notes", ""),
+                                        form.get("voice", ""), "words" in form)
+                    except narrate.NarrationError as exc:
+                        problem = str(exc)
+                    return self._redirect(f"/clip/{clip_id}" + (f"?{urlencode({'problem': problem})}" if problem else "") + "#narration")
                 elif self.path == "/clip/redo":
                     form = self._form()
                     note = pipeline.redo(conn, int(form.get("id", ["0"])[0] or 0), form.get("notes", [""])[0],
@@ -2002,6 +2111,26 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                               "review": form.get("review") == "on",
                               **example.for_item(conn, settings.data_dir, form.get("example", ""))})
             return self._redirect("/?" + urlencode({"notice": start_now(conn, settings, "Video added.")}))
+
+        def _take_voice(self) -> None:
+            """Your own voice for a clip (the raw body), kept until you tap Add it."""
+            code, reply = 200, {}
+            try:
+                clip_id = int(parse_qs(urlsplit(self.path).query).get("id", ["0"])[0])
+                conn = db.connect(settings.db_path)
+                try:
+                    if pipeline.clip_detail(conn, clip_id) is None:
+                        raise narrate.NarrationError("That clip is gone.")
+                finally:
+                    conn.close()
+                narrate.save_recording(self.rfile, int(self.headers.get("Content-Length") or 0), settings, clip_id)
+            except narrate.NarrationError as exc:
+                code, reply = 400, {"message": str(exc)}
+            except Exception:
+                log.exception("recording failed")
+                code, reply = 500, {"message": "The recording did not arrive. Try again."}
+            self._send(code, json.dumps(reply).encode(), "application/json")
+            self.close_connection = code != 200  # leftover body bytes must not be read as a new request
 
         def _look_campaign(self, campaign_id: str):
             return next((c for c in [*campaigns.load(settings.data_dir), campaigns.OWN] if c.id == campaign_id), None)

@@ -243,6 +243,34 @@ def audio_graph(music: bool) -> str:
             "loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
 
 
+def voice_only(recording: Path, out: Path, longest: float) -> None:
+    """A phone recording as a clean sound file: no silence at the start, never longer than the clip."""
+    _run(["ffmpeg", "-y", "-v", "error", "-i", str(recording), "-vn", "-af",
+          "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1,highpass=f=70", "-t", f"{longest:.2f}",
+          "-ac", "1", "-ar", "48000", "-f", "wav", str(out)])
+
+
+def add_voice(video: Path, voice: Path, out: Path, at: float, captions: str = "") -> None:
+    """Lay a voice over a finished clip. The clip's own sound drops while the voice talks; captions show its words."""
+    graph = f"[1:a]aresample=48000,adelay={int(at * 1000)}:all=1,apad,asplit=2[voice][key];" if has_audio(video) else (
+        f"[1:a]aresample=48000,adelay={int(at * 1000)}:all=1,apad,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+    if has_audio(video):
+        graph += ("[0:a]aresample=48000,volume=0.6[game];[game][key]sidechaincompress=threshold=0.02:ratio=10:attack=20:release=450[low];"
+                  "[voice]volume=1.5[loud];[loud][low]amix=inputs=2:duration=longest:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+    picture = ["-map", "0:v", "-c:v", "copy"]
+    subs = out.with_suffix(".ass")
+    if captions:
+        subs.write_text(captions, encoding="utf-8")
+        graph += f";[0:v]subtitles={subs.name}:fontsdir={FONTS}[v]"
+        picture = ["-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+    try:
+        _run(["ffmpeg", "-y", "-v", "error", "-i", str(video.resolve()), "-i", str(voice.resolve()), "-filter_complex", graph, *picture,
+              "-map", "[aout]", "-t", f"{duration(video):.2f}", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart",
+              out.name], cwd=out.parent)
+    finally:
+        subs.unlink(missing_ok=True)
+
+
 def scene_cuts(video: Path, threshold: float = 0.3) -> list[float]:
     """Times (seconds) where the picture changes shot, found on a small copy of the video so it is quick."""
     result = subprocess.run(

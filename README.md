@@ -388,3 +388,16 @@ files in `DATA_DIR/overlays/`), so a promo code's banner only goes on that campa
 - They are laid on after cropping, so they are never cut off, and the words move out of their way. The page shows a sample.
 - Only new clips get them. A program with one banner per promo code needs one campaign per code.
 - **Approved captions** can be one caption with several lines, and can allow the app's own opening words on the video.
+
+## Narration
+
+On a clip that hasn't been posted, **Add narration** puts a voice over it (`clip_engine/narrate.py`, `clip_engine/speech.py`): one of four computer
+voices or the owner's own recording. The words can be typed, spoken, or written by Claude from stills of the clip; nothing is added until the
+owner taps **Add it to the clip**.
+
+- Runs on this server in its own process (`python -m clip_engine narrate <clip> <write|make>`). The voice (about 95 MB) downloads on first use.
+- The clip's own sound drops while the voice talks, and the words show as captions in time with it.
+- The clip without narration is kept until its video is deleted, so narration can be changed or taken off.
+- Campaign clips need **A voice over the video is allowed** ticked on the campaign. It is off by default.
+- Clips with a computer voice remind the owner to turn on the app's AI-generated label.
+- Needs `espeak-ng` and `ffmpeg` installed (the Dockerfile does it).
