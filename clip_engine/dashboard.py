@@ -138,7 +138,7 @@ video.fit {{ width:auto; max-width:100%; height:42vh; margin:8px auto; }} video.
 .hide-file:focus-visible + .pick label {{ outline:3px solid var(--accent); }}
 .pills, .ideas {{ display:flex; flex-wrap:wrap; gap:8px; }} .ideas {{ margin-bottom:8px; }}
 #sending {{ position:fixed; left:0; right:0; bottom:calc(66px + env(safe-area-inset-bottom)); z-index:9; text-align:center; padding:8px; font-weight:600; background:var(--accent); color:var(--on); }}
-#own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .nums button {{ min-width:58px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
+#own-video .other, .typed .newone, .editone {{ margin-top:8px; }} #own-video .step {{ font-size:18px; font-weight:700; color:var(--text); margin:18px 0 8px; }} .options {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }} .options > * {{ text-align:center; margin:0; }} .nums button {{ min-width:58px; }} .pills button, .ideas button {{ border-radius:22px; background:var(--field); padding:8px 14px; }}
 .pills button[aria-pressed=true], .ideas button[aria-pressed=true] {{ background:var(--accent); border-color:var(--accent); color:var(--on); }}
 button:disabled {{ opacity:.55; }}
 progress {{ width:100%; height:10px; accent-color:var(--accent); }} progress[hidden], select[hidden] {{ display:none; }}
@@ -258,7 +258,10 @@ def _table(headers: list[str], rows: list[list[str]], empty: str) -> str:
 
 
 def _link(url: str | None, text: str) -> str:
-    return f'<a href="{html.escape(url)}">{html.escape(text)}</a>' if url else html.escape(text)
+    if not url:
+        return html.escape(text)
+    away = ' target="_blank" rel="noopener"' if url.startswith("http") else ""  # its own tab: close it and you are back here
+    return f'<a href="{html.escape(url)}"{away}>{html.escape(text)}</a>'
 
 
 def _trending(conn) -> str:
@@ -293,13 +296,15 @@ def _campaign_rows(settings: Settings) -> str:
         actions = [f'<a class="button" href="/?edit={e(c.id)}#campaign-form">Edit</a>',
                    f'<form class="inline" method="post" action="/campaigns/toggle"><input type="hidden" name="id" '
                    f'value="{e(c.id)}"><button>{"Pause" if c.active else "Resume"}</button></form>']
+        if c.program_url:
+            actions.append(f'<a class="button" href="{e(c.program_url)}" target="_blank" rel="noopener">Campaign page &#8599;</a>')
         on_top = len(overlays.items(settings.data_dir, c.id))
         actions.insert(0, f'<a class="button" href="/look?id={e(quote(c.id))}">&#127991; Banner and logo'
                           f'{f" ({on_top})" if on_top else ""}</a>')
         actions.append(f'<form class="inline" method="post" action="/campaigns/delete" onsubmit="return '
                            f'confirm(\'Delete this campaign? Its past clips stay. You can add it again later.\')"><input type="hidden" '
                            f'name="id" value="{e(c.id)}"><button>Delete</button></form>')
-        cards.append(f'<div class="card"><div><b>{_link(c.program_url, c.name)}</b> &middot; {status}</div>'
+        cards.append(f'<div class="card"><div><b>{e(c.name)}</b> &middot; {status}</div>'
                      f'<div class="muted">${c.rate_per_1k_views:,.2f} per 1,000 views &middot; '
                      f'{e(", ".join(PLATFORM_NAMES.get(p, p) for p in c.platforms))}</div>'
                      f'<div class="row" style="margin-top:8px">{" ".join(actions)}</div></div>')
@@ -409,7 +414,7 @@ function understand(form) {
 }
 // A video starts uploading the moment it is picked, in small pieces, while you say what you want. A dropped
 // connection only costs the last piece: it waits and carries on.
-const PIECE = 2 * 1024 * 1024;
+const PIECE = 2 * 1024 * 1024, OWN = '""" + campaigns.OWN_ID + """';
 let sending = null, sendTurn = 0;
 const pause = ms => new Promise(r => setTimeout(r, ms));
 // What has been sent is remembered on this phone, so choosing the same video again carries on where it stopped.
@@ -505,8 +510,26 @@ function showFiles(form) {
 // Buttons instead of a menu and typing
 function syncButtons(form) {
   form.querySelectorAll('.pills button[data-id]').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === form.campaign.value));
+  const edit = form.querySelector('.editone'), id = form.campaign.value; edit.textContent = '';
+  if (id && id !== OWN) {
+    const a = document.createElement('a'); a.href = '/?edit=' + encodeURIComponent(id) + '#campaign-form'; a.target = '_blank'; a.dataset.tab = '1';
+    a.textContent = 'Edit ' + form.campaign.options[form.campaign.selectedIndex].text; edit.append(a);
+  }
   form.querySelectorAll('.nums button').forEach(b => b.setAttribute('aria-pressed', b.dataset.n === form.count.value));
   form.querySelectorAll('.ideas button').forEach(b => b.setAttribute('aria-pressed', form.notes.value.includes(b.dataset.say)));
+}
+function typeName(form) { form.querySelector('.typed').hidden = false; form.who.focus(); }
+function nameTyped(form) {  // a name we know is picked; anything else can be added
+  const plain = t => t.toLowerCase().replace(/[^a-z0-9]/g, ''), said = plain(form.who.value);
+  const all = Array.from(form.campaign.options).filter(o => o.value && said.length > 1);
+  const hit = all.find(o => plain(o.text) === said) || (o => o.length === 1 ? o[0] : null)(all.filter(o => said.length > 2 && plain(o.text).startsWith(said)));
+  form.campaign.value = hit ? hit.value : ''; form.querySelector('.newone').hidden = !!hit || said.length < 2;
+  syncButtons(form);
+}
+function newCampaign(form) {
+  const said = form.who.value.trim(), add = document.querySelector('#campaign-form form');
+  if (add.id.value) { window.open('/#campaign-form', '_blank'); return; }  // that form is busy editing another one
+  add[/^https?:/i.test(said) ? 'program_url' : 'name'].value = said; location.hash = '#campaign-form';
 }
 function howMany(btn) { btn.form.count.value = btn.dataset.n; syncButtons(btn.form); }
 function pickFor(btn) { btn.form.campaign.value = btn.dataset.id; syncButtons(btn.form); }
@@ -578,7 +601,7 @@ document.addEventListener('visibilitychange', () => { if (window.uploading && do
 document.addEventListener('click', e => {
   const a = e.target.closest('a[href]');
   if (a && a.origin === location.origin && !a.hasAttribute('download') && (a.pathname !== location.pathname || a.search !== location.search)) {
-    if (window.uploading) { a.target = '_blank'; } else if (a.target === '_blank') { a.removeAttribute('target'); }
+    if (window.uploading) { a.target = '_blank'; } else if (a.target === '_blank' && !a.dataset.tab) { a.removeAttribute('target'); }
   }
 }, true);
 document.addEventListener('DOMContentLoaded', () => {
@@ -782,6 +805,52 @@ def _pager(pick: int, total: int) -> str:
             f'<b>{pick + 1} of {total}</b>{nxt}</div>')
 
 
+OPTIONS_JS = """<script>
+function shareLink(btn, path) {
+  var link = location.origin + path;
+  if (navigator.share) { navigator.share({url: link}).catch(function () {}); return false; }
+  if (navigator.clipboard) { navigator.clipboard.writeText(link).then(function () { btn.textContent = 'Link copied'; }, function () { prompt('Copy this link:', link); }); }
+  else { prompt('Copy this link:', link); }
+  return false;
+}
+function shareVideo(btn, path) {  // the phone only shares right after a tap, so a slow video asks for a second one
+  var label = btn.dataset.label = btn.dataset.label || btn.textContent;
+  function give() {
+    if (!(navigator.canShare && navigator.canShare({files: [btn.file]}))) { btn.textContent = label; location.href = path + '?download=1'; return; }
+    navigator.share({files: [btn.file]}).then(function () { btn.textContent = label; }, function (err) {
+      btn.textContent = err && err.name === 'NotAllowedError' ? 'Ready. Tap again to share' : label; });
+  }
+  if (btn.file) { give(); return false; }
+  btn.disabled = true; btn.textContent = 'Getting the video ready...';
+  fetch(path).then(function (r) { if (!r.ok) { throw 0; } return r.blob(); }).then(function (b) {
+    btn.disabled = false; btn.file = new File([b], 'clip.mp4', {type: 'video/mp4'}); give();
+  }).catch(function () { btn.disabled = false; btn.textContent = 'No connection. Tap to try again'; });
+  return false;
+}
+</script>"""
+
+
+def _share_link_button(token: str) -> str:
+    return f'<button type="button" onclick="return shareLink(this, \'/media/{token}.mp4\')">&#128279; Share a link</button>'
+
+
+def _campaign_button(camp) -> str:
+    """The campaign's own page, only for clips made for a campaign that has one. Never opened by itself."""
+    if camp is None or camp.personal or not camp.program_url:
+        return ""
+    word = "Content Rewards" if "whop.com" in camp.program_url else "Campaign page"
+    return f'<a class="button" href="{html.escape(camp.program_url)}" target="_blank" rel="noopener">&#128176; {word}</a>'
+
+
+def _options(c: dict, camp, share: bool = True) -> str:
+    """What else you can do with a finished clip. The link is the clip's own secret address: whoever has it can watch."""
+    token = html.escape(c["media_token"] or "")
+    return ('<p style="margin:14px 0 6px"><b>Or choose what to do with it</b></p><div class="options">'
+            f'<a class="button" href="/media/{token}.mp4?download=1" download="clip-{c["id"]}.mp4">&#11015; Download</a>'
+            + (f'<button type="button" onclick="return shareVideo(this, \'/media/{token}.mp4\')">&#128228; Share the video</button>' if share else "")
+            + _share_link_button(token) + _campaign_button(camp) + '</div>' + OPTIONS_JS)
+
+
 def _why(c: dict) -> str:
     """Why the engine picked this moment, in one plain sentence (nothing for clips made before it was recorded)."""
     return f'<br><span class="muted">&#128161; {html.escape(c["why"])}</span>' if c.get("why") else ""
@@ -855,7 +924,7 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
             f'<button {BIG}>&#128078; Delete</button></form>'
             f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}">'
             f'<input type="hidden" name="back" value="/"><button class="primary" {BIG}>&#128077; Post it</button></form></div>'
-            + _redo_form(c["id"]) + _details_link(c["id"])))
+            + _options(c, camps.get(c["campaign_id"])) + _redo_form(c["id"]) + _details_link(c["id"])))
 
     # 3. A clip to post from the phone
     if ready:
@@ -874,7 +943,7 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
             f'onclick="return shareClip(\'next-caption\', \'{video}?download=1\')">Getting the video ready&hellip;</button>'
             f'<p class="muted">Pick <b>{e(name)}</b>, hold the caption box, tap <b>Paste</b> (it is already copied), then '
             f'<b>Post</b>. {rules}</p>'
-            + _link_step(p, "/") + _details_link(c["id"])
+            + _link_step(p, "/") + _options(c, camp, share=False) + _details_link(c["id"])
             + NEXT_JS + f'<script>prepareClip("{video}");</script>'))
 
     # 4. A link with no deadline
@@ -979,9 +1048,14 @@ def _own_video(conn, settings: Settings) -> str:
     few = len(live) <= 6  # a tap on a name beats opening a menu
     pills = "".join(f'<button type="button" data-id="{e(c.id)}" aria-pressed="{"true" if len(live) == 1 else "false"}" onclick="pickFor(this)">'
                     f'{"My own clips" if c.personal else e(c.name)}</button>' for c in live) if few else ""
-    campaign = ('<label class="who step">2. Who is it for? <small><a href="#campaigns">add or remove</a></small></label>'
+    typed = ('<button type="button" class="other" onclick="typeName(this.form)">&#9998; Type a name</button>'
+             '<div class="typed" hidden><input type="text" name="who" maxlength="120" autocomplete="off" '
+             'placeholder="Type or paste the name, or its page link" oninput="nameTyped(this.form)">'
+             '<button type="button" class="newone" onclick="newCampaign(this.form)" hidden>It is new. Add its rules</button></div>'
+             '<div class="editone muted"></div>')
+    campaign = ('<label class="who step">2. Who is it for? <small>Tap one</small></label>'
                 + (f'<div class="pills">{pills}</div>' if few else "") +
-                f'<select name="campaign" style="width:100%;font:inherit;padding:11px"{" hidden" if few else ""}>{options}</select>')
+                f'<select name="campaign" style="width:100%;font:inherit;padding:11px"{" hidden" if few else ""} onchange="syncButtons(this.form)">{options}</select>' + typed)
     ideas = '<div class="ideas">' + "".join(
         f'<button type="button" data-say="{say}" aria-pressed="false" onclick="idea(this)">{icon} {word}</button>' for icon, word, say in (
             ("&#128514;", "Funny", "Use the funny parts."), ("&#128293;", "Action", "Use the most action."),
@@ -1475,10 +1549,12 @@ def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "") -> str
     actions = []
     if c["has_video"]:
         actions.append(f'<button type="button" onclick="return saveClip(\'/media/{token}.mp4\', \'clip-{c["id"]}.mp4\')">'
-                       f'Save to my gallery / Google Photos</button>' + SAVE_JS
+                       f'&#128228; Share or save to Google Photos</button>' + SAVE_JS
                        + f'<script>prepareSave("/media/{token}.mp4", "clip-{c["id"]}.mp4");</script>')
         if not any(p["status"] == "ready" for p in c["posts"]):  # Post it already has "Download instead"
             actions.append(f'<a class="button" href="/media/{token}.mp4?download=1" download="clip-{c["id"]}.mp4">Download</a>')
+        actions.append(_share_link_button(token) + OPTIONS_JS)
+    actions.append(_campaign_button(camp))
     review = [p for p in c["posts"] if p["status"] == "review"]
     decide = ""
     if review:
@@ -1519,7 +1595,7 @@ def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "") -> str
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
         + (f'<details class="fold"><summary>Rules for this campaign</summary>{_checklist_html(camp)}</details>' if camp and c["state"] == "approved" else "")
         + posting +
-        f'<section><h2>More</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS + VOICE_JS)))
+        f'<section><h2>What do you want to do with it?</h2><div class="row">{"".join(actions)}</div></section>' + COPY_JS + VOICE_JS)))
 
 
 def local_input(scheduled_at: str | None, now: datetime | None = None) -> str:

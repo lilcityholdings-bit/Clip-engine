@@ -221,7 +221,7 @@ python -m pytest                         # tests
   those. The length picker does not apply to these cuts, which follow the shot changes (up to 58 s). Captions from pictures
   alone can be wrong, so keep "Let me watch each clip" ticked.
 - **Saving a finished clip to the gallery:** a web page cannot choose where a download goes (phones put it in Downloads).
-  Each clip's page has **Save to my gallery / Google Photos**, which opens the phone's Share list so you can pick Photos
+  Each clip's page has **Share or save to Google Photos**, which opens the phone's Share list so you can pick Photos
   or Save to device. If the phone can't share files it downloads to Downloads, as the plain **Download** button does.
 - **Stepping through waiting clips:** the "Do this next" card (clips to approve, and clips to post by hand) has
   **‹ Previous / 2 of 5 / Next ›** links when more than one clip is waiting (`/?n=2`). Approving, skipping or posting a
@@ -229,7 +229,8 @@ python -m pytest                         # tests
 
 ## Campaigns on the front page, deleting them, and clips with no campaign
 
-- Next to **2. Campaign** on the Add form, **add or remove campaigns** jumps to the campaign form and list under More.
+- Under **Who is it for?** on the Add page, **Type a name** picks a campaign by name or starts a new one, and **Edit** opens the chosen one.
+  Campaign pages (Content Rewards) open in their own tab.
 - **Every campaign can be deleted**, including one set in the `CAMPAIGNS_JSON` Railway variable: it is hidden for good
   (`removed-campaigns.json` on the volume) because the dashboard can't edit a Railway variable. Past clips stay.
 - **My own clips (no campaign)** is a built-in choice in the campaign list on the upload and link forms (`campaigns.OWN`,
@@ -256,7 +257,7 @@ Red numbers on Clips and Links count what needs you. A link to a section in anot
   length of combined videos); the second "combined video length" picker is gone.
 - **Home** no longer repeats the red tab numbers as a row of buttons: it only flags what the tabs can't say (links due by a
   deadline, YouTube labels to tick).
-- Tapping a link to a section (for example *add or remove campaigns*) switches tabs without reloading the page.
+- Tapping a link to a section switches tabs without reloading the page.
 - **Each thing appears once.** The folded *Lists by step* (waiting for approval, ready to post, posting automatically,
   post a clip again) is gone: every clip is on the **Clips** list (tap its name) and everything you do with a clip is on
   its own page (approve, reject, redo, share, caption, post link, set a time, post again, delete). **Approve all N** sits

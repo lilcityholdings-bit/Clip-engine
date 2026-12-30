@@ -83,7 +83,7 @@ def test_manual_link_goes_through_yt_dlp_describe(tmp_path, monkeypatch):
 def test_dashboard_add_a_video_card_is_always_there_and_offers_my_own_clips(server, tmp_path):
     base, _ = server
     page = _get(base + "/", "s3cret").read().decode()
-    assert 'id="own-video"' in page and "My own clips (no campaign)" in page and "add or remove</a>" in page
+    assert 'id="own-video"' in page and "My own clips (no campaign)" in page and "Type a name" in page
     assert "Pod Show" not in page
     _campaign(tmp_path)
     page = _get(base + "/", "s3cret").read().decode()
@@ -1863,7 +1863,7 @@ def test_a_clip_page_can_save_the_video_to_the_gallery_through_the_share_list(se
     _campaign(tmp_path)
     cid, _ = _posted_clip(conn, tmp_path, platforms=("tiktok",))
     page = _get(f"{base}/clip/{cid}", "s3cret").read().decode()
-    assert "Save to my gallery / Google Photos" in page and f'prepareSave("/media/{"t" * 32}.mp4"' in page
+    assert "Share or save to Google Photos" in page and f'prepareSave("/media/{"t" * 32}.mp4"' in page
     assert "Download</a>" in page
 
 
@@ -1946,3 +1946,17 @@ def test_a_link_that_cannot_be_downloaded_says_so_and_can_be_tried_again(tmp_pat
     assert pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None, pubs, 2) == 0
     assert "upload the file instead" in db.get(conn, "produce_note")
     assert conn.execute("SELECT COUNT(*) FROM sources WHERE identifier = ?", ("https://youtu.be/abc123",)).fetchone()[0] == 0
+
+
+def test_a_finished_clip_offers_choices_and_the_campaign_page_only_when_there_is_one():
+    from clip_engine import campaigns
+    from clip_engine.dashboard import _link, _options
+    clip = {"id": 7, "media_token": "a" * 32}
+    paid = campaigns.Campaign(id="one", name="One", program_url="https://whop.com/x", rate_per_1k_views=2, sources=[])
+    shown = _options(clip, paid)
+    for choice in ("Download</a>", "Share the video</button>", "Share a link</button>", "Content Rewards</a>"):
+        assert choice in shown, choice
+    assert 'href="https://whop.com/x" target="_blank"' in shown  # its own tab, so the app stays open
+    for other in (None, campaigns.OWN):
+        assert "Content Rewards" not in _options(clip, other) and "Campaign page" not in _options(clip, other)
+    assert 'target="_blank"' in _link("https://whop.com/x", "x") and "target" not in _link("/clip/1", "x")
