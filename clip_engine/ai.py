@@ -49,6 +49,8 @@ OPENING_RULES = (
     "promise what the clip really shows.\n"
     "- Pick the angle that gives the biggest honest contrast: what this will change; a test and its result; how it was done; look "
     "at this; something few people know; most people have this wrong.\n"
+    "- Hold them for 5 seconds. Something already happens in the first second, the picture or the story changes by second 3, and by "
+    "second 5 there is a new reason to stay. No logo, greeting, menu, loading, walking up or explaining first.\n"
     "- Easy words. Short, active, for a 12-year-old, with one possible meaning. Where it fits, speak to 'you' and to something the "
     "viewer wants or struggles with, and name something they already know instead of a technical term.\n"
     "- hook_text is 3 to 5 words, big on screen. It adds to the first spoken line instead of repeating it or the title.\n"
@@ -57,7 +59,7 @@ OPENING_RULES = (
 
 
 BEFORE_AFTER = ("If two pieces are the before and the after of the same thing, keep them in one video, the before first and the after "
-                "right behind it: the change is the payoff. ")
+                "right behind it: the change is the payoff. Then set before_after to true, so the before is kept to a few seconds; otherwise false. ")
 
 
 class ClaudeRefused(RuntimeError):
@@ -461,12 +463,13 @@ ARRANGE_SCHEMA = {
     "type": "object",
     "properties": {
         "order": {"type": "array", "items": {"type": "integer"}},
+        "before_after": {"type": "boolean"},
         "dropped": {"type": "array", "items": {
             "type": "object",
             "properties": {"piece": {"type": "integer"}, "why": {"type": "string"}},
             "required": ["piece", "why"], "additionalProperties": False}},
     },
-    "required": ["order", "dropped"],
+    "required": ["order", "dropped", "before_after"],
     "additionalProperties": False,
 }
 
@@ -552,18 +555,23 @@ def _turned_down(rejected: list[dict]) -> str:
 
 
 def check_rules(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], rules: str, caption: str, facts: str, said: str) -> list[str]:
-    """What in a finished clip looks like it breaks its campaign's rules, in plain words. Empty when nothing does."""
+    """What looks wrong with a finished clip, in plain words: a broken campaign rule, or a start people will scroll past."""
     content: list[dict] = [{"type": "text", "text": (
-        "Check this finished clip before it is posted for a paid campaign. You see stills from it, in order. List only real problems you can "
+        "Check this finished clip before it is posted. You see stills from it, in order. List only real problems you can "
         "point at in the stills, the caption or the voice: a rule that is broken, something required that is missing, or a code that belongs to "
         "a different kind of video than this one (if the rules give one code per kind). Also say so if a logo, banner or words cover each "
         "other and can't be read. Don't guess about anything you can't see, don't repeat the rules, and don't give style tips. If nothing is wrong, "
-        "reply with an empty list.\nproblems: at most 4, the worst first, each one short sentence a 10-year-old understands, saying what is wrong and what "
-        f"to do.\nThe campaign and its rules: {rules}\nCaption: {caption}\nThe clip: {facts}" + (f"\nThe voice says: {said}" if said else ""))}]
+        "reply with an empty list.\nweak_start: judge the first 5 seconds separately, as a stranger scrolling past. Does the first picture stop them, do the big "
+        "words fit it and make them curious, and does something change by second 3 to 5? You can't hear it, so never judge the sound. If it is "
+        "good enough to keep most people, reply with empty text. If not, one short sentence a 10-year-old understands: what is weak and the one "
+        "change that would fix it (other big words, or a new version that starts at something you can see later).\nproblems: at most 4, the worst first, each one short sentence a 10-year-old understands, saying what is wrong and what "
+        f"to do.\nThe campaign and its rules: {rules or 'none, this is not for a campaign'}\nCaption: {caption}\nThe clip: {facts}" + (f"\nThe voice says: {said}" if said else ""))}]
     for at, jpeg in frames:
         content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
-    found = _json_call(client, content, _object(problems={"type": "array", "items": TEXT}), effort="medium")["problems"]
-    return [p.strip()[:240] for p in found if p.strip()][:4]
+    got = _json_call(client, content, _object(problems={"type": "array", "items": TEXT}, weak_start=TEXT), effort="medium")
+    found = [p.strip()[:240] for p in got["problems"] if p.strip()][:4]
+    weak = got.get("weak_start", "").strip()[:240]
+    return found + ([f"Weak first 5 seconds: {weak}"] if weak else [])
 
 
 def write_narration(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], seconds: float, most_words: int, about: str,
@@ -601,8 +609,9 @@ VIDEOS_SCHEMA = {
     "properties": {
         "videos": {"type": "array", "items": {
             "type": "object",
-            "properties": {"pieces": {"type": "array", "items": {"type": "integer"}}, "title": {"type": "string"}},
-            "required": ["pieces", "title"], "additionalProperties": False}},
+            "properties": {"pieces": {"type": "array", "items": {"type": "integer"}}, "title": {"type": "string"},
+                           "before_after": {"type": "boolean"}},
+            "required": ["pieces", "title", "before_after"], "additionalProperties": False}},
         "dropped": {"type": "array", "items": {
             "type": "object",
             "properties": {"piece": {"type": "integer"}, "why": {"type": "string"}},

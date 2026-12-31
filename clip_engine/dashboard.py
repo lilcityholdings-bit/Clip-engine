@@ -825,7 +825,7 @@ def _heads_up(c: dict) -> str:
     if got.get("problems"):
         return ('<div class="heads-up" role="note"><b>&#9888;&#65039; Look at this before you post</b><ul>'
                 + "".join(f"<li>{html.escape(p)}</li>" for p in got["problems"]) + "</ul></div>")
-    return '<p class="good">&#10003; I checked it against the campaign\'s rules and found no problems.</p>' if got.get("looked") else ""
+    return '<p class="good">&#10003; I checked the start, the picture and any campaign rules, and found no problems.</p>' if got.get("looked") else ""
 
 
 def _short_rules(campaign) -> str:

@@ -208,6 +208,15 @@ def manual_job(conn: sqlite3.Connection, live: list[campaigns.Campaign],
     return None
 
 
+def _smooth(videos: list[Path]) -> dict:
+    """60 frames a second when every video has them. A rate that can't be read is no reason to lose the video."""
+    try:
+        return {"rate": 60} if videos and all(media.fps(v) >= 50 for v in videos) else {}
+    except Exception:
+        log.exception("could not read the frame rate")
+        return {}
+
+
 def _build_project(item: dict, campaign: campaigns.Campaign, claude: anthropic.Anthropic | None = None):
     """Join the files you uploaded (videos and photos) into one vertical video, or into several different ones
     when you asked for more than one. Claude chooses the order and the split (the upload order if it isn't
@@ -224,23 +233,22 @@ def _build_project(item: dict, campaign: campaigns.Campaign, claude: anthropic.A
     else:
         budget = media.COMPILATION_MAX_SEC if item.get("length") == "60" else media.COMPILATION_DEFAULT_SEC
     base = item.get("title") or campaign.label or "My video"
-    films = [f for f in files if not manual.is_image(f)] if checks.wants_60(campaign) else []
-    smooth = {"rate": 60} if films and all(media.fps(f) >= 50 for f in films) else {}
+    smooth, quick = _smooth([f for f in files if not manual.is_image(f)]), set()
     count = max(1, min(item.get("count", 1), len(files), manual.MAX_VIDEOS))
     out = files[0].parent / f"{stem}-combined.mp4"
     try:
         if count > 1:
-            groups = arrange_groups(claude, files, campaign, work, count, base, item.get("notes", ""))
-            built, windows = media.assemble_many([g for g, _ in groups], out, work, budget, **smooth)
+            groups = arrange_groups(claude, files, campaign, work, count, base, item.get("notes", ""), quick)
+            built, windows = media.assemble_many([g for g, _ in groups], out, work, budget, **smooth, **({"quick": quick} if quick else {}))
             titles = [t for _, t in groups]
         else:
             title = base
             if claude is not None and len(files) > 1:
                 if item.get("title"):
-                    files = arrange(claude, files, campaign, work, item.get("notes", ""))
+                    files = arrange(claude, files, campaign, work, item.get("notes", ""), quick)
                 else:  # no title typed: Claude orders the files and writes the caption in one go
-                    [(files, title)] = arrange_groups(claude, files, campaign, work, 1, base, item.get("notes", ""))[:1]
-            built = media.assemble(files, out, work, budget, **smooth)
+                    [(files, title)] = arrange_groups(claude, files, campaign, work, 1, base, item.get("notes", ""), quick)[:1]
+            built = media.assemble(files, out, work, budget, **smooth, **({"quick": quick} if quick else {}))
             windows, titles = [(0.0, media.duration(built))], [title]
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -265,7 +273,7 @@ def split_evenly(weights: list[float], count: int) -> list[list[int]]:
 
 
 def arrange_groups(claude: anthropic.Anthropic | None, files: list[Path], campaign: campaigns.Campaign, work: Path,
-                   count: int, base: str, notes: str = "") -> list[tuple[list[Path], str]]:
+                   count: int, base: str, notes: str = "", quick: set[Path] | None = None) -> list[tuple[list[Path], str]]:
     """Split the files into `count` different videos, each with a caption: Claude looks at a frame of each file
     and decides the split, the order and the captions. Any problem: an even split in upload order, captioned
     "<title> 1", "<title> 2" ..."""
@@ -293,6 +301,8 @@ def arrange_groups(claude: anthropic.Anthropic | None, files: list[Path], campai
             used.update(picked)
             title = manual.clean_text(v.get("title", ""), 100) or (f"{base} {len(groups) + 1}" if count > 1 else base)
             groups.append(([files[i] for i in picked], title))
+            if quick is not None and v.get("before_after") and len(picked) > 1:
+                quick.add(files[picked[0]])
         for d in result.get("dropped", []):
             log.info("left out piece %s: %s", d.get("piece"), d.get("why"))
         if not groups:
@@ -304,7 +314,7 @@ def arrange_groups(claude: anthropic.Anthropic | None, files: list[Path], campai
 
 
 def arrange(claude: anthropic.Anthropic, files: list[Path], campaign: campaigns.Campaign, work: Path,
-            notes: str = "") -> list[Path]:
+            notes: str = "", quick: set[Path] | None = None) -> list[Path]:
     """Claude looks at a frame of each file, picks the order, and leaves out unusable ones (blurry,
     duplicate, watermarked). Any problem: keep the upload order, so a video is always made."""
     try:
@@ -321,6 +331,8 @@ def arrange(claude: anthropic.Anthropic, files: list[Path], campaign: campaigns.
             raise ValueError(f"no usable order in {result!r}")
         for d in result.get("dropped", []):
             log.info("left out piece %s: %s", d.get("piece"), d.get("why"))
+        if quick is not None and result.get("before_after") and len(order) > 1:
+            quick.add(files[order[0]])
         return [files[i] for i in order]
     except Exception:
         log.exception("could not arrange the pieces; keeping the upload order")
@@ -728,7 +740,7 @@ def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work
 
 
 def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float], out: Path, shortest: float,
-                    look: dict | None = None, smooth: bool = False):
+                    look: dict | None = None):
     """(video, start, end, words) to render: a copy with long quiet pauses cut out, or the original as it is."""
     as_is = (video, clip["start"], clip["end"], words)
     pace = (look or {}).get("pace")
@@ -739,7 +751,7 @@ def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float
     if len(spans) < 2 or length < min(shortest, 10):
         return as_is
     try:
-        return media.join_spans(video, out, spans, **({"rate": 60} if smooth and media.fps(video) >= 50 else {})), 0.0, length, moments.retime(words, spans)
+        return media.join_spans(video, out, spans, **_smooth([video])), 0.0, length, moments.retime(words, spans)
     except Exception:
         log.exception("could not cut the pauses out; keeping the clip as it is")
         return as_is
@@ -1065,7 +1077,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             token = secrets.token_hex(16)
             cut, start, end, spoken = video, clip["start"], clip["end"], words
             if not visual and arms["format"] == "short":
-                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo, look, checks.wants_60(campaign))
+                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo, look)
             if job.whole:
                 frame = Layout("blur")
             else:
@@ -1103,7 +1115,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                                       captions(""), frame=frame, **extras)
                 except Exception:
                     log.exception("clip %s was made, but its hook can't be changed", cur.lastrowid)
-            checks.run(conn, settings, cur.lastrowid, claude)
+            checks.run(conn, settings, cur.lastrowid, claude, [Path(f) for f in job.item["files"]] if job.item and job.item.get("files") else [video])
             queued += 1
             log.info("queued clip %s for %s at %s: %s", cur.lastrowid, platforms, slot, clip["title"])
         finished = True

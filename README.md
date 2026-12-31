@@ -404,7 +404,10 @@ files in `DATA_DIR/overlays/`), so a promo code's banner only goes on that campa
 - **Check your clips** (`/quick`) lists every waiting clip on one page to keep or turn down one after another.
 - **Rule check** (`clip_engine/checks.py`): each campaign clip is measured (frame rate, sound, banner or logo, required caption words), and Claude compares
   stills, caption and voice with the campaign's rules. It warns and never blocks, and it can miss things: the owner decides.
-- **60 FPS:** when a campaign's rules ask for 60 FPS and the video has it, the clip keeps it. A 30 FPS video is never faked up to 60.
+- **First 5 seconds:** the same check judges the start of every clip, your own included, and says what would fix a weak one. In a before-and-after the
+  before is kept to `media.BEFORE_SEC` (4) seconds, so the change comes before people leave.
+- **Sharpness:** a source video under `checks.MIN_SIDE` (700) pixels across gets a warning.
+- **60 FPS:** when the video has it, the clip keeps it. A 30 FPS video is never faked up to 60.
 
 ## Narration
 

@@ -214,6 +214,10 @@ def fps(video: Path) -> float:
     return float(top) / float(under or 1) if float(under or 1) else 0.0
 
 
+def narrow_side(video: Path) -> int:
+    return min(_dimensions(video))
+
+
 def is_silent(video: Path) -> bool:
     """No sound track, or one with nothing on it."""
     if not has_audio(video):
@@ -409,7 +413,7 @@ def _render(video: Path, out: Path, start: float, end: float, fmt: str, captions
     _run([
         "ffmpeg", "-y", "-v", "error", *inputs,
         "-t", f"{end - start:.2f}", "-filter_complex", graph, "-map", "[v]", *audio_maps,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
         "-movflags", "+faststart", out.name,
     ], cwd=out.parent)
     subs.unlink(missing_ok=True)
@@ -422,6 +426,7 @@ IMAGE_SEC = 3.0        # each photo is on screen this long (a slow zoom keeps it
 MIN_IMAGE_SEC = 1.5
 MAX_IMAGE_SEC = 5.0    # photos are held up to this long when there is too little material for a 15 second video
 MIN_VIDEO_SEC = 2.0
+BEFORE_SEC = 4.0         # the before of a before-and-after: long enough to see, short enough that nobody leaves before the change
 COMPILATION_MIN_SEC = 15.0      # a combined video should not be shorter than this if the material allows
 COMPILATION_DEFAULT_SEC = 30.0  # the usual cap: 15 to 30 seconds
 COMPILATION_MAX_SEC = 59.0      # the longest option: still under a minute and a Short
@@ -496,17 +501,17 @@ def frame_at(src: Path, out: Path, at: float) -> bytes:
 
 
 def assemble(pieces: list[Path], out: Path, work: Path, budget: float = COMPILATION_DEFAULT_SEC,
-             audio: bool | None = None, rate: int = 30) -> Path:
+             audio: bool | None = None, rate: int = 30, quick: set[Path] | None = None) -> Path:
     """Join videos and photos, in the order given, into one 1080x1920 video of 15 to `budget` seconds (30 or 59).
 
     Every piece is framed the same way (fitted over a blurred copy of itself), photos slowly zoom,
     and the pieces are cut together back to back. The soundtrack is the videos' own sound, with
-    silence under photos; a set of photos alone has no audio track.
+    silence under photos; a set of photos alone has no audio track. quick: pieces that only set up the next one.
     """
     from . import manual
     work.mkdir(parents=True, exist_ok=True)
     kinds = [manual.is_image(p) for p in pieces]
-    lengths = [IMAGE_SEC if photo else duration(p) for p, photo in zip(pieces, kinds)]
+    lengths = [IMAGE_SEC if photo else min(duration(p), BEFORE_SEC) if p in (quick or ()) else duration(p) for p, photo in zip(pieces, kinds)]
     plan = plan_pieces(list(zip(kinds, lengths)), budget)
     pieces, kinds = pieces[:len(plan)], kinds[:len(plan)]
     if audio is None:
@@ -524,7 +529,8 @@ def assemble(pieces: list[Path], out: Path, work: Path, budget: float = COMPILAT
 
 
 def assemble_many(groups: list[list[Path]], out: Path, work: Path,
-                  budget: float = COMPILATION_DEFAULT_SEC, rate: int = 30) -> tuple[Path, list[tuple[float, float]]]:
+                  budget: float = COMPILATION_DEFAULT_SEC, rate: int = 30,
+                  quick: set[Path] | None = None) -> tuple[Path, list[tuple[float, float]]]:
     """Several different videos at once. Each group of pieces is assembled by itself (15 to `budget` seconds) and
     the finished videos are joined into one long working file. Returns that file and each video's (start, end)
     inside it, so every video can be cut out and posted on its own."""
@@ -532,7 +538,7 @@ def assemble_many(groups: list[list[Path]], out: Path, work: Path,
     work.mkdir(parents=True, exist_ok=True)
     # one soundtrack setting for all of them, or the joined file would mix videos with and without audio
     audio = any(not manual.is_image(p) and has_audio(p) for group in groups for p in group)
-    built = [assemble(group, work / f"video{i}.mp4", work / f"group{i}", budget, audio=audio, rate=rate)
+    built = [assemble(group, work / f"video{i}.mp4", work / f"group{i}", budget, audio=audio, rate=rate, quick=quick)
              for i, group in enumerate(groups)]
     windows, at = [], 0.0
     for video in built:

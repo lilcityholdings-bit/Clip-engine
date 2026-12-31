@@ -164,7 +164,7 @@ def test_claude_watches_a_silent_video_and_your_instructions_choose_the_cut(tmp_
     clip = conn.execute("SELECT * FROM clips").fetchone()
     assert (clip["title"], clip["why"], clip["hook_text"]) == ("It spins fast", "It suddenly starts to spin", "Watch it go")
     assert clip["start_sec"] == pytest.approx(10, abs=0.1) and clip["end_sec"] == pytest.approx(18, abs=0.1)
-    first, second = (c.kwargs["messages"][0]["content"] for c in claude.beta.messages.create.call_args_list)
+    first, second = (c.kwargs["messages"][0]["content"] for c in claude.beta.messages.create.call_args_list[:2])
     assert sum(b["type"] == "image" for b in first) >= 20 and "use the spinning part" in first[-1]["text"]
     assert sum(b["type"] == "image" for b in second) == 6  # two of them from the first 2 seconds
 

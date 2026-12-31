@@ -44,7 +44,7 @@ def test_a_video_mixed_from_several_files_opens_on_a_hook(tmp_path):
     conn, made = _mixed(tmp_path, claude)
     clip = conn.execute("SELECT * FROM clips").fetchone()
     assert made == 1 and clip["hook_text"] == "Same street. New world"
-    plan, hook = (c.kwargs["messages"][0]["content"] for c in claude.beta.messages.create.call_args_list)
+    plan, hook = (c.kwargs["messages"][0]["content"] for c in claude.beta.messages.create.call_args_list[:2])  # the last look comes after
     assert "the before first" in plan[0]["text"] and sum(b["type"] == "image" for b in hook) == 6
     raw = {t: subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", clip["file_path"], "-frames:v", "1", "-vf", "crop=1080:400:0:200",
                               "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True).stdout for t in (1, 4)}
@@ -57,7 +57,7 @@ def test_a_campaign_that_forbids_words_gets_no_hook_and_the_owner_is_told(tmp_pa
     conn, made = _mixed(tmp_path, claude, approved_captions=["Fixed words #ad"])
     assert made == 1 and conn.execute("SELECT hook_text FROM clips").fetchone()[0] == ""
     asked = [c.kwargs["messages"][0]["content"][0]["text"] for c in claude.beta.messages.create.call_args_list]
-    assert not any("big words" in a for a in asked) and "No hook is on the screen" in db.get(conn, "produce_note")
+    assert not any("Write the big words" in a for a in asked) and "No hook is on the screen" in db.get(conn, "produce_note")
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
@@ -282,3 +282,33 @@ def test_listening_to_an_hour_does_not_look_interrupted(tmp_path):
     with pipeline._still_going(settings, every=0.05):
         time.sleep(0.4)
     assert pipeline.status(conn)["state"] == "running" and "listening" in pipeline.status(conn)["text"]
+
+
+@needs_ffmpeg
+def test_the_before_is_over_quickly_and_smooth_video_stays_smooth(tmp_path):
+    for name, colour in (("before", "gray"), ("after", "orange")):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color={colour}:s=180x320:r=60:d=9", str(tmp_path / f"{name}.mp4")], check=True)
+    files = [tmp_path / "before.mp4", tmp_path / "after.mp4"]
+    camp = campaigns.Campaign(id="p", name="P", program_url="https://w", rate_per_1k_views=1, sources=[])
+    for says, long in ((True, 13), (False, 18)):
+        claude = _answers({"videos": [{"pieces": [0, 1], "title": "Two looks", "before_after": says}], "dropped": []})
+        src, _, _ = pipeline._build_project({"kind": "project", "files": [str(f) for f in files], "count": 1}, camp, claude)
+        assert abs(src.duration - long) < 0.3 and round(media.fps(Path(src.video_url))) == 60
+    claude = _answers({"order": [1, 0], "dropped": [], "before_after": True})
+    quick = set()
+    assert pipeline.arrange(claude, files, camp, tmp_path / "w", "", quick) == files[::-1] and quick == {files[1]}
+
+
+@needs_ffmpeg
+def test_every_clip_gets_its_start_and_sharpness_checked(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _campaign(tmp_path)
+    conn, settings, cid = _clip(tmp_path)
+    small = tmp_path / "small.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=360x640:d=1", str(small)], check=True)
+    claude = _answers({"problems": [], "weak_start": "Nothing moves. Start when the car blows up."})
+    checks.run(conn, settings, cid, claude, [small])
+    got = checks.info(dict(_row(conn, cid)))["problems"]
+    assert "360 pixels" in got[0] and got[1] == "Weak first 5 seconds: Nothing moves. Start when the car blows up." and len(got) == 2
+    checks.run(conn, settings, cid, _answers({"problems": [], "weak_start": ""}))  # looked at again after a new hook: the size is remembered
+    assert len(checks.info(dict(_row(conn, cid)))["problems"]) == 1
