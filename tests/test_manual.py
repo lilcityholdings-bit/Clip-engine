@@ -1247,7 +1247,8 @@ def test_your_clips_lists_every_clip_by_campaign_and_each_has_its_own_page(serve
     assert all(w in detail for w in ("Yes, post it", "Just delete it", "Make a new one", "Download", "Waiting for your approval"))
     after = _get(f"{base}/review/approve", "s3cret", data=f"id={waiting}&choose=1&platforms=tiktok&back=/clip/{waiting}".encode()).read().decode()
     assert "Post it on TikTok" in after and "Back to Your clips" in after  # approving lands back on its page
-    assert after.count("caption line") == 1 and after.count(">Download</a>") == 0  # caption and download shown once, in Post it
+    assert after.count("caption line") == 2 and after.count(">Download</a>") == 0  # shown once, in Post it; the other is folded away to edit
+    assert "Change the caption</summary>" in after
 
     done = _get(f"{base}/clip/{posted}", "s3cret").read().decode()
     assert "open the post" in done and "Post again on TikTok" in done and "Delete video" in done and "Yes, post it" not in done

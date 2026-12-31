@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import secrets
 import shutil
 import sqlite3
@@ -383,6 +384,45 @@ def approved_caption(conn: sqlite3.Connection, campaign: campaigns.Campaign) -> 
     """The next of the campaign's approved captions, in turn, so consecutive clips don't repeat one."""
     made = conn.execute("SELECT COUNT(*) FROM clips WHERE campaign_id = ?", (campaign.id,)).fetchone()[0]
     return campaign.approved_captions[made % len(campaign.approved_captions)]
+
+
+CAPTION_MAX = 2200  # the most TikTok and Instagram take
+
+
+def change_caption(conn: sqlite3.Connection, settings: Settings, clip_id: int, text: str) -> str:
+    """The owner's own caption for a clip that isn't posted yet. Returns what is wrong with it, or "" when it was saved.
+    What a paid campaign needs in every caption (its tags and the ad label) is put back if it was left out."""
+    text = "\n".join(line.rstrip() for line in re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", "", text or "").split("\n")).strip()
+    row = conn.execute("SELECT campaign_id, checks FROM clips WHERE id = ?", (clip_id,)).fetchone()
+    if row is None or clip_detail(conn, clip_id) is None:
+        return "That clip is gone."
+    if conn.execute("SELECT 1 FROM posts WHERE clip_id = ? AND status IN ('posted', 'posting')", (clip_id,)).fetchone():
+        return "This clip is already posted. Change its caption in the app you posted it on."
+    if not text:
+        return "Type the caption first."
+    own = (row["campaign_id"] or campaigns.OWN_ID) == campaigns.OWN_ID
+    campaign = None if own else next((c for c in campaigns.load(settings.data_dir) if c.id == row["campaign_id"]), None)
+    if not own and campaign is None:
+        return "That clip's campaign was deleted, so I can't check what its caption must have."
+    if campaign and campaign.approved_captions:
+        same = {" ".join(c.split()): c for c in campaign.approved_captions}
+        if " ".join(text.split()) not in same:
+            return "This campaign only allows its own captions, word for word. To use another one, add it to the campaign first."
+        text = same[" ".join(text.split())]
+    elif campaign:
+        missing = [t for t in campaign.caption_required.split() if t.lower() not in text.lower()]
+        label = campaign.disclosure_line or campaigns.DISCLOSURE
+        if label.lower() not in text.lower():
+            missing.append(label)
+        text = "\n\n".join(filter(None, [text, " ".join(missing)]))
+    if len(text) > CAPTION_MAX:
+        return f"That is too long. Keep it under {CAPTION_MAX} letters."
+    checked = json.loads(row["checks"] or "{}")
+    if checked:
+        checked["problems"] = [p for p in checked.get("problems", []) if not p.startswith("The caption is missing")]
+    conn.execute("UPDATE clips SET description = ?, checks = ? WHERE id = ?", (text, json.dumps(checked) if checked else row["checks"], clip_id))
+    conn.commit()
+    return ""
 
 
 def compose_description(clip: dict, footer: str) -> str:

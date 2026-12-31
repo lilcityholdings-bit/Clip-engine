@@ -23,7 +23,7 @@ POST /campaigns/delete remove a campaign added from the dashboard
 GET  /media/<t>.mp4    rendered clip, served under an unguessable token
 GET  /clip/<id>   one clip: watch it, approve, reject, delete, download
 GET  /quick       every clip waiting for a decision, to keep or turn down one after another
-POST /clip/hook, /clip/narrate   change the opening words or the voice of a clip that isn't posted yet
+POST /clip/hook, /clip/narrate, /clip/caption   change the opening words, the voice or the caption of a clip that isn't posted yet
 GET  /health           liveness check for Railway
 GET  /privacy          public privacy policy (Google asks for one)
 GET  /connect/youtube  start Google sign-in; /oauth/youtube/callback finishes it
@@ -1524,6 +1524,30 @@ def _working(section: str, title: str, words: str) -> str:
             f'<script>setTimeout(function () {{ location.replace(location.pathname + "#{section}"); location.reload(); }}, 5000);</script></section>')
 
 
+def _caption(c: dict, camp, problem: str, shown: bool = False) -> str:
+    """The words posted with the clip, to change until it is posted. shown: Post it already has them on the page."""
+    e, title = html.escape, '<h2 style="font-size:20px;color:var(--text)">Caption</h2>'
+    if c["state"] not in ("waiting", "approved") or any(p["status"] == "posted" for p in c["posts"]):
+        return f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>'
+    head = f'<form method="post" action="/clip/caption"><input type="hidden" name="id" value="{c["id"]}">'
+    alert = f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""
+    fixed = camp.approved_captions if camp else []
+    if fixed:
+        body = "" if shown else f'<div style="white-space:pre-wrap">{e(c["description"])}</div>'
+        others = [x for x in fixed if x != c["description"]]
+        if shown and not others and not problem:
+            return ""
+        if others:
+            body += (f'<details style="margin-top:10px"><summary>Use another approved caption</summary>{head}<div class="hooks">'
+                     + "".join(f'<button name="text" value="{e(x)}">{e(x)}</button>' for x in others) + '</div></form></details>')
+        return f'<section id="caption">{title}{alert}{body}<p class="muted">This campaign only allows its own captions.</p></section>'
+    note = '<p class="muted">The tags and the ad label this campaign needs are added for you if you leave them out.</p>' if camp and not camp.personal else ""
+    if shown:
+        title = f'<details{" open" if problem else ""}><summary>&#9998; Change the caption</summary>'
+    return (f'<section id="caption">{title}{alert}{head}<textarea name="text" rows="6" maxlength="{pipeline.CAPTION_MAX}" required>{e(c["description"])}</textarea>'
+            f'{note}<button style="margin-top:8px">Save caption</button></form>{"</details>" if shown else ""}</section>')
+
+
 def _hook(conn, c: dict, camp, problem: str) -> str:
     """The big words in the first 3 seconds: tap another one, type your own, or have new ones written."""
     if not c["has_video"] or c["state"] not in ("waiting", "approved") or any(p["status"] == "posted" for p in c["posts"]):
@@ -1732,9 +1756,7 @@ def _clip_page(conn, settings: Settings, clip_id: int, problem: str = "", where_
     return (CLIP_PAGE.replace("{title}", e(c["title"])).replace("{body}", (
         f'<p><a href="/#clips">&larr; Back to Your clips</a></p><h1>{e(c["title"])}</h1>'
         f'<div class="muted">{e(name)} &middot; {_clip_meta(c)}</div>'
-        f'<section>{video}</section>{"" if review else _heads_up(c)}{_hook(conn, c, camp, problem if "hook" in where_ else "")}{_narration(conn, c, camp, problem if "hook" not in where_ else "")}{decide}'
-        # Post it shows the caption with a Copy button, so it isn't repeated above it
-        + ("" if posting else f'<section><h2>Caption</h2><div style="white-space:pre-wrap">{e(c["description"])}</div></section>')
+        f'<section>{video}</section>{"" if review else _heads_up(c)}{_hook(conn, c, camp, problem if "hook" in where_ else "")}{_narration(conn, c, camp, problem if not where_ else "")}{_caption(c, camp, problem if where_ == "caption" else "", bool(posting))}{decide}'
         + (f'<section><h2>Where it goes</h2><ul>{"".join(where)}</ul></section>' if where else "")
         + (f'<details class="fold"><summary>Rules for this campaign</summary>{_checklist_html(camp)}</details>' if camp and c["state"] == "approved" else "")
         + posting +
@@ -2328,6 +2350,11 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     except narrate.NarrationError as exc:
                         problem = str(exc)
                     return self._redirect(f"/clip/{clip_id}" + (f"?{urlencode({'problem': problem})}" if problem else "") + "#narration")
+                elif self.path == "/clip/caption":
+                    form = self._form()
+                    clip_id = int(form.get("id", ["0"])[0] or 0)
+                    problem = pipeline.change_caption(conn, settings, clip_id, form.get("text", [""])[0])
+                    return self._redirect(f"/clip/{clip_id}" + (f"?{urlencode({'problem': problem, 'at': 'caption'})}" if problem else "") + "#caption")
                 elif self.path == "/clip/hook":
                     raw = self._form()
                     clip_id, do = int(raw.get("id", ["0"])[0] or 0), raw.get("do", [""])[0]

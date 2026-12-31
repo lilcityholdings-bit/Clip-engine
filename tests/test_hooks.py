@@ -312,3 +312,33 @@ def test_every_clip_gets_its_start_and_sharpness_checked(tmp_path, monkeypatch):
     assert "360 pixels" in got[0] and got[1] == "Weak first 5 seconds: Nothing moves. Start when the car blows up." and len(got) == 2
     checks.run(conn, settings, cid, _answers({"problems": [], "weak_start": ""}))  # looked at again after a new hook: the size is remembered
     assert len(checks.info(dict(_row(conn, cid)))["problems"]) == 1
+
+
+def test_a_caption_can_be_changed_until_it_is_posted(server, tmp_path):  # noqa: F811
+    base, conn = server
+
+    def clip(campaign, status="review"):
+        cid = conn.execute("INSERT INTO clips (source_identifier, campaign_id, start_sec, end_sec, title, description, tags, arms, checks) VALUES"
+                           " ('s', ?, 0, 9, 't', 'Old words', '[]', '{}', ?)", (campaign, json.dumps({"problems": ["The caption is missing #pod.", "No sound"]}))).lastrowid
+        conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, 'tiktok', ?, datetime('now'))", (cid, status))
+        conn.commit()
+        return cid
+
+    def save(cid, text):
+        page = _get(base + "/clip/caption", "s3cret", data=urlencode({"id": cid, "text": text}).encode()).read().decode()
+        return page, _row(conn, cid)["description"]
+    _campaign(tmp_path, caption_required="@pod #pod")
+    cid = clip("pod")
+    page, now = save(cid, "He <never> saw it\r\nWatch #POD")
+    assert now == "He <never> saw it\nWatch #POD\n\n@pod " + campaigns.DISCLOSURE and "He &lt;never&gt; saw it" in page
+    assert checks.info(dict(_row(conn, cid)))["problems"] == ["No sound"]
+    assert save(cid, now)[1] == now  # saving again adds nothing twice
+    assert "Type the caption first" in save(cid, "  ")[0] and save(cid, "x" * 2300)[1] == now
+    own = clip(None)
+    assert save(own, "Just mine")[1] == "Just mine"
+    done = clip(None, "posted")
+    assert "already posted" in pipeline.change_caption(conn, Settings(data_dir=tmp_path), done, "New") and _row(conn, done)["description"] == "Old words"
+    _campaign(tmp_path, approved_captions=["Fixed one #ad", "Fixed two #ad"])
+    page, now = save(cid, "My own words")
+    assert "only allows its own captions" in page and "My own words" not in now
+    assert save(cid, "Fixed two  #ad")[1] == "Fixed two #ad"

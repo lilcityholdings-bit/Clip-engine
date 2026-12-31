@@ -399,6 +399,8 @@ files in `DATA_DIR/overlays/`), so a promo code's banner only goes on that campa
   `MAX_TRANSCRIBE_MINUTES` (60); beyond that, the loudest parts are.
 - **Hooks** (`clip_engine/hooks.py`): each clip comes with up to three. Tap another, type your own, or turn them down (with a reason or none) for three
   new ones. The clip's first 3 seconds are kept without a hook (`clips/head-<id>.mp4`), so a change takes seconds and leaves any voice alone.
+- **Caption:** can be changed on the clip's page until it is posted (`pipeline.change_caption`). Campaigns with approved captions only take those, word for
+  word; other paid campaigns get their required tags and ad label put back if they were left out.
 - **Turning down:** a clip, its hooks and its narration can each be turned down with a reason. Reasons for clips (`clips.reject_why`) go into every
   later choice through `pipeline.track_record`; reasons for narration go into later scripts through `narrate.lessons`.
 - **Check your clips** (`/quick`) lists every waiting clip on one page to keep or turn down one after another.
