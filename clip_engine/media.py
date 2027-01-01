@@ -106,6 +106,7 @@ def add_energy(segments: list[dict]) -> None:
 # ASS colours are &HAABBGGRR.
 WHITE, YELLOW, BLACK, SHADOW = "&H00FFFFFF", "&H0000E6FF", "&H00000000", "&H64000000"
 HOOK_SECONDS = 3.0
+BEAT_SECONDS = 2.2   # words in the middle that give a new reason to stay
 CTA_SECONDS = 2.5    # the call to action, at the very end
 LABEL_SECONDS = 5.0  # "#Ad" on a paid clip, from its first frame
 LABEL_TOP = 815      # between the room for top banners and the hook, and the room for bottom banners and captions
@@ -138,7 +139,8 @@ def _clean(text: str) -> str:
 
 def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: str = "",
                  center: bool = False, look: dict | None = None, hook_top: int = 260, words_up: int = 0,
-                 key_words: list[str] | None = None, cta: str = "", label: str = "") -> str:
+                 key_words: list[str] | None = None, cta: str = "", label: str = "",
+                 beats: list[tuple[float, str]] | None = None) -> str:
     """Burned-in captions.
 
     Shorts: 3-word chunks in the lower third with the spoken word highlighted, plus
@@ -195,10 +197,12 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
                      f"{{\\an7\\pos(50,{LABEL_TOP})\\fs52}}{_clean(label)}")
     if short and cta and end - start >= CTA_FROM_SEC:
         lines.append(f"Dialogue: 1,{_ass_time(end - start - CTA_SECONDS)},{_ass_time(end - start)},Hook,{{\\fad(150,0)}}{_clean(cta)}")
+    for at, line in (beats or []) if short else []:  # between the hook and the call to action, in the same place
+        lines.append(f"Dialogue: 1,{_ass_time(at)},{_ass_time(min(at + BEAT_SECONDS, end - start))},Hook,{{\\fad(100,150)\\fs72}}{_clean(line)}")
     strong = {_bare(k) for k in key_words or []} - {""} if not look else set()
     chunks: list[list[dict]] = []
     for w in clip_words:  # never the end of one sentence and the start of the next together
-        over = not chunks or len(chunks[-1]) == per_chunk or (short and re.search(r"[.!?]\W*$", chunks[-1][-1]["word"]))
+        over = not chunks or w.get("opens") or len(chunks[-1]) == per_chunk or (short and re.search(r"[.!?]\W*$", chunks[-1][-1]["word"]))
         chunks.append([w]) if over else chunks[-1].append(w)
     for i, chunk in enumerate(chunks):
         texts = [_clean(w["word"]).upper() if short and capitals else _clean(w["word"]) for w in chunk]
@@ -406,6 +410,21 @@ def join_spans(video: Path, out: Path, spans: list[tuple[float, float]], rate: i
     _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{base:.3f}", "-i", str(video), "-t", f"{spans[-1][1] - base:.3f}",
           "-vf", f"fps={rate},select='{keep}',setpts=N/{rate}/TB", "-af", f"asetpts=PTS-STARTPTS,aselect='{keep}',asetpts=N/SR/TB",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-b:a", "192k", str(out)])
+    return out
+
+
+def join_parts(video: Path, out: Path, parts: list[tuple[float, float]], rate: int = 30) -> Path:
+    """The given parts of a video in the given order, also when one comes from later. The sound fades for a blink at each join, so it doesn't click."""
+    sound = has_audio(video)
+    inputs, graph = [], []
+    for n, (a, b) in enumerate(parts):
+        inputs += ["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(video)]
+        graph.append(f"[{n}:v:0]fps={rate},setpts=PTS-STARTPTS,setsar=1[v{n}]")
+        if sound:
+            graph.append(f"[{n}:a:0]asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:d=0.03,afade=t=out:st={b - a - 0.03:.3f}:d=0.03[a{n}]")
+    graph.append("".join(f"[v{n}]" + (f"[a{n}]" if sound else "") for n in range(len(parts))) + f"concat=n={len(parts)}:v=1:a={int(sound)}[v]" + ("[a]" if sound else ""))
+    _run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]", *(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if sound else []),
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", str(out)])
     return out
 
 

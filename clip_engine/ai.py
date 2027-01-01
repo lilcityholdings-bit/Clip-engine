@@ -558,28 +558,72 @@ def finish(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], *, se
         "Answer:\n"
         "- start, hold, payoff: honest grades from 1 to 10 (5 is average, 8 is rare). start: would a stranger stop in the first 2 seconds? hold: is "
         "there a new reason to stay every few seconds, with no dead stretch? payoff: does the ending give what the start promised?\n"
+        "- fix: one short sentence, the single change to where it starts, where it ends or its big words that would raise the lowest grade most.\n"
         "- zooms: up to 5 moments, in seconds, where a quick closer look adds force: the hit, the reveal, the reaction, the key word. Never in the "
         "first second, never while something important is near the edge of the picture, at least 3 seconds apart. Use one to wake up a slow "
         "stretch. Empty if the clip is better without.\n"
         "- key_words: up to 8 single words from what is said that carry the meaning (numbers, names, strong verbs), written as said. Empty if nothing is said.\n"
-        + ("- hook_text: if start is below 7 and other big words would clearly lift it, those words (see below). Otherwise empty.\n"
+        + ("- beats: 1 to 3 short lines of 2 to 5 words, big on screen for 2 seconds in the middle of the clip, each just before something new, so people stay "
+           "to see it (a question the next shot answers, or what is at stake). True to what is shown, never what the captions already say, none in the "
+           "first 4 or the last 5 seconds. Empty if the clip is under 12 seconds.\n"
+           "- hook_text: if start is below 7 and other big words would clearly lift it, those words (see below). Otherwise empty.\n"
            "- call_to_action: 2 to 6 words shown for the last 2.5 seconds, telling the viewer the one thing to do next that fits this video: use the "
            "campaign's code, try the thing, follow for the next part of this, or answer one real question in the comments. Never beg for likes, never "
            "promise anything the rules don't, never use a code or offer that is not in the rules. Empty if nothing fits honestly or the rules "
-           "don't allow it.\n" if own_words else "- hook_text and call_to_action: leave both empty, this campaign allows no added words.\n")
+           "don't allow it.\n" if own_words else "- beats, hook_text and call_to_action: leave them empty, this campaign allows no added words.\n")
         + "\n" + OPENING_RULES + (f"\n\n{lessons}" if lessons else "") + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))}]
     for at, jpeg in frames:
         content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
-    got = _json_call(client, content, _object(start=WHOLE, hold=WHOLE, payoff=WHOLE, zooms={"type": "array", "items": NUMBER},
+    got = _json_call(client, content, _object(start=WHOLE, hold=WHOLE, payoff=WHOLE, fix=TEXT, beats={"type": "array", "items": _object(at=NUMBER, text=TEXT)}, zooms={"type": "array", "items": NUMBER},
                                               key_words={"type": "array", "items": TEXT}, hook_text=TEXT, call_to_action=TEXT), effort="medium")
     zooms: list[float] = []
     for z in sorted(got["zooms"]):
         if 1 <= z <= seconds - 1.5 and (not zooms or z - zooms[-1] >= 3):
             zooms.append(round(z, 2))
+    beats: list[tuple[float, str]] = []
+    for b in sorted(got.get("beats") or [], key=lambda b: b["at"]) if own_words else []:
+        words_shown = " ".join(b["text"].split())[:40]
+        if words_shown and 3.5 <= b["at"] <= seconds - 4.8 and (not beats or b["at"] - beats[-1][0] >= 3.5):
+            beats.append((round(b["at"], 2), words_shown))
     start, hold, payoff = (max(1, min(10, got[k])) for k in ("start", "hold", "payoff"))
     words = {k: " ".join(got[k].split())[:60].strip() if own_words else "" for k in ("hook_text", "call_to_action")}
     return {"grades": {"score": round(4.5 * start + 3.5 * hold + 2 * payoff), "start": start, "hold": hold, "payoff": payoff},
-            "zooms": zooms[:5], "key_words": [k for k in got["key_words"] if k.strip()][:8], "hook": words["hook_text"], "cta": words["call_to_action"][:40]}
+            "zooms": zooms[:5], "fix": got.get("fix", "").strip()[:300], "beats": beats[:3], "key_words": [k for k in got["key_words"] if k.strip()][:8], "hook": words["hook_text"], "cta": words["call_to_action"][:40]}
+
+
+STORY_RULES = (
+    "How to keep them to the end. The clip is one small story that a stranger follows without knowing the source:\n"
+    "- Hook (0 to 3 seconds): the strongest picture or line, and a question it leaves open. It may be a flash of 1 to 3 seconds taken from later, "
+    "then the clip goes back to how it began.\n"
+    "- Build: every 2 to 4 seconds something new: another shot, a new fact, a threat, a turn. Each piece answers a little and asks more. Cut everything "
+    "that repeats, waits or only looks nice.\n"
+    "- Turn: past the middle, something changes: a surprise, a choice, the stakes go up.\n"
+    "- Payoff (the last 2 to 5 seconds): the open question is answered, by the strongest line or picture left. End right there. If this footage has no "
+    "answer, end on its biggest line, never on a fade, a walk away or half a sentence.\n"
+    "- Leave out title cards, logos, credits and black screens: they are where people scroll on.\n"
+    "- Long enough to build, short enough that no second is wasted."
+)
+
+
+def story(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], *, start: float, end: float, hook: str, said: str, cuts: list[float], min_sec: float,
+          max_sec: float, rules: str, own_words: bool, grades: dict | None = None, fix: str = "") -> dict:
+    """The same moment cut as a story: {"parts": [(from, to), ...] in the order shown, "hook_text"}. Times are seconds into the whole video."""
+    judged = (f" An honest judge graded that cut, from 1 to 10: start {grades['start']}, hold {grades['hold']}, payoff {grades['payoff']}. The judge's advice: "
+              f"{fix or 'none'}. It has to become really better, not just different." if grades else "")
+    content: list[dict] = [{"type": "text", "text": (
+        f"You edit short vertical clips so strangers watch to the end. A moment was picked from {start:.1f} to {end:.1f} seconds of a longer video.{judged}\n"
+        f"Big words planned for the first 3 seconds: {hook or 'none'}.\nYou see stills from that moment and from before and after it. Cut it into a story.\n\n{STORY_RULES}\n\n"
+        f"parts: 1 to 6 pieces in the order they are shown, together {min_sec:.0f} to {max_sec:.0f} seconds, each at least 1 second, all between {frames[0][0]:.1f} and "
+        f"{frames[-1][0]:.1f}. Keep them in the order they happened, except a flash of the payoff at the start. Never cut inside a sentence, and never join pieces so "
+        "that people seem to say or do something they didn't. One part is fine when the moment already runs well.\n"
+        f"Shot changes: {', '.join(f'{c:.1f}' for c in cuts) or 'none'}.\nplan: one sentence each for the hook, the turn and the payoff.\n"
+        + ("hook_text: the best 3 to 6 big words for the new start.\n" if own_words else "hook_text: empty, this campaign allows no added words.\n")
+        + f"What is said:\n{said or 'nothing'}\n\n" + OPENING_RULES + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))}]
+    for at, jpeg in frames:
+        content += [{"type": "text", "text": f"{at:.1f}s:"}, _image(jpeg)]
+    got = _json_call(client, content, _object(plan=TEXT, parts={"type": "array", "items": _object(start=NUMBER, end=NUMBER)}, hook_text=TEXT), effort="high")
+    return {"parts": [(p["start"], p["end"]) for p in got["parts"] if p["end"] - p["start"] >= 0.5][:6],
+            "hook_text": " ".join(got["hook_text"].split())[:60] if own_words else ""}
 
 
 def in_english(client: anthropic.Anthropic, lines: list[tuple[dict, bytes]]) -> list[str]:

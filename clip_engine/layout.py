@@ -132,7 +132,7 @@ def fit(shots: list[tuple[float, float, float, float]], width: int, height: int)
     """The tallest picture that keeps what matters. shots: (start, seconds, left, right), the last two as fractions of the width."""
     total = sum(s[1] for s in shots) or 1
     keys = [(start, (left + right) / 2) for start, _, left, right in shots]
-    for kind, ratio in (("track", 9 / 16), ("window", 4 / 5), ("window", 1.0)):
+    for kind, ratio in (("track", 9 / 16), ("window", 4 / 5), ("window", 1.0), ("window", 4 / 3), ("window", 16 / 9)):  # the last two: a film far wider than a TV
         shown = height * ratio / width
         whole = [(s[0], s[0] + s[1]) for s in shots if s[3] - s[2] > shown * 1.1]
         if shown < 1 and sum(b - a for a, b in whole) <= (1 - ROOMY) * total:

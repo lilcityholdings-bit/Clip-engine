@@ -1905,6 +1905,8 @@ def _settings(conn, settings: Settings) -> str:
     modes = ", ".join(f"{name}: {'automatic' if key in auto else 'from your phone'}"
                       for key, name in PLATFORM_NAMES.items())
     review_on = pipeline.review_mode(conn)
+    bar = pipeline.min_score(conn)
+    scores = "".join(f'<option value="{n}"{" selected" if n == bar else ""}>{n or "Make them all"}</option>' for n in sorted({0, 60, 65, 70, 75, 80, bar}))
     ramp_on = db.get(conn, "ramp", "on") == "on"
     limit = pipeline.daily_clip_limit(conn, settings)
     posting = (f'<div class="card"><b>Posting:</b> {html.escape(modes)}<div class="muted">A platform switches to '
@@ -1922,6 +1924,10 @@ def _settings(conn, settings: Settings) -> str:
         f'straight to posting.</div>'
         f'<form method="post" action="/settings/review" style="margin-top:8px"><button>'
         f'{"Turn off" if review_on else "Turn on"}</button></form></div>'
+        f'<div class="card"><b>Only make clips that score at least:</b><form method="post" action="/settings/score" style="margin-top:8px">'
+        f'<select name="score" style="font:inherit;padding:9px">{scores}</select> <button>Save</button></form>'
+        f'<div class="muted">Each clip gets a score out of 100 before it is made. A low one is cut again to make it better. If it is still too low, '
+        f'it is not made, so you may get fewer clips than you asked for. The score is my best guess, not a promise of views.</div></div>'
         f'<div class="card"><b>Gradual start:</b> {"on" if ramp_on else "off"} &middot; up to {limit} automatic clips today'
         f'<div class="muted">Only for clips the app makes by itself from a creator\'s channel: 4 a day in week 1, '
         f'then {settings.max_clips_per_day}. Videos you add have no daily limit.</div>'
@@ -2398,6 +2404,12 @@ def make_handler(settings: Settings, throttle: LoginThrottle | None = None):
                     if not chosen:
                         return self._page(error="Tick at least one account to post to.")
                     pipeline.set_post_to(conn, chosen)
+                elif self.path == "/settings/score":
+                    score = self._form().get("score", [""])[0]
+                    if not re.fullmatch(r"\d{1,3}", score) or int(score) > 100:
+                        return self._page(error="Pick a score from the list.")
+                    db.put(conn, "min_score", score)
+                    return self._redirect("/?" + urlencode({"notice": f"Saved. Only clips that score {score} or more are made." if int(score) else "Saved. Every clip is made."}))
                 elif self.path in ("/manual/save", "/manual/skip"):
                     form = self._form()
                     post_id = int(form.get("id", ["0"])[0] or 0)

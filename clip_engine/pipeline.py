@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -211,18 +213,99 @@ def manual_job(conn: sqlite3.Connection, live: list[campaigns.Campaign],
     return None
 
 
-def finish(claude, video: Path, start: float, end: float, clip: dict, words: list[dict], campaign, rules: str, lessons: str, work: Path) -> dict:
+def finish(claude, video: Path, start: float, end: float, clip: dict, words: list[dict], campaign, rules: str, lessons: str, work: Path, needed: bool = False, at=None) -> dict:
     """What makes a cut hold people: zooms, strong words, a call to action and, when the hook is weak, a better one. {} if Claude can't be asked."""
     try:
+        work.mkdir(parents=True, exist_ok=True)
         seconds = end - start
         count = max(4, min(14, round(seconds / 1.5)))
-        frames = [(t, media.frame_at(video, work / "finish.jpg", start + t)) for t in (seconds * (n + 0.3) / count for n in range(count))]
+        frames = [(t, media.frame_at(video, work / "finish.jpg", at(t) if at else start + t)) for t in (seconds * (n + 0.3) / count for n in range(count))]
         said = " ".join(w["word"].strip() for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05)
         return ai.finish(claude, frames, seconds=seconds, title=clip["title"], hook=clip.get("hook_text", ""), said=said, rules=rules,
                          own_words=campaigns.hooks_allowed(campaign), lessons=lessons)
-    except Exception:
+    except Exception as exc:
+        if needed and ai.trouble(exc):  # without a grade it can't be made: wait until Claude can be asked
+            raise
         log.exception("could not put the last touches on %s", clip["title"])
         return {}
+
+
+STORY_CUTS = 3  # cut as a story once, then up to twice more while the grade is too low
+
+HOPELESS = 25    # a story this far below the score needed is not worth more tries
+
+
+def _points(touch: dict) -> int:
+    return (touch.get("grades") or {}).get("score", 0)
+
+
+def _length(parts: list) -> float:
+    return sum(b - a for a, b in parts)
+
+
+def _said(words: list[dict], parts: list) -> list[dict]:
+    """The words of a clip made of these parts. Each part starts a new caption, so two sentences never run together."""
+    out, at = [], 0.0
+    for part in parts:
+        new = [{**w, "start": w["start"] + at, "end": w["end"] + at} for w in moments.retime(words, [part]) if w["end"] > 0.1]
+        out += [{**w, "opens": True} for w in new[:1]] + new[1:]
+        at += part[1] - part[0]
+    return out
+
+
+def _moment_in(parts: list, t: float) -> float:
+    """Where in the whole video second t of a clip made of these parts comes from."""
+    for a, b in parts:
+        if t < b - a:
+            return a + max(t, 0)
+        t -= b - a
+    return parts[-1][1] - 0.05
+
+
+def _story(claude, video: Path, clip: dict, touch: dict, words: list[dict], lines: list[dict], visual: bool, taken: list, lo: float, hi: float, first: float, last: float,
+           campaign, rules: str, work: Path) -> dict | None:
+    """The same moment cut as a small story (hook, build, turn, payoff), or None when that can't be done."""
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        a, b = max(first, clip["start"] - 15), min(last, clip["end"] + 15)
+        for x, y in taken:  # keep clear of the footage of the clips made so far
+            a, b = (max(a, y) if y <= clip["start"] + 0.5 else a), (min(b, x) if x >= clip["end"] - 0.5 else b)
+        if b - a < lo:
+            return None
+        times = [a + 0.1 + (b - a - 0.3) * n / 23 for n in range(24)]
+        cuts = [round(a + c, 2) for c in media.scene_cuts(video, start=a, seconds=b - a)]
+        said = " ".join(f"[{w['start']:.1f}] {w['word'].strip()}" if n % 6 == 0 else w["word"].strip()
+                        for n, w in enumerate(w for w in words if a <= w["start"] < b))
+        got = ai.story(claude, [(t, media.frame_at(video, work / "story.jpg", t)) for t in times], start=clip["start"], end=clip["end"],
+                       hook=touch.get("hook") or clip.get("hook_text", ""), grades=touch.get("grades"), fix=touch.get("fix", ""), said=said, cuts=cuts, min_sec=lo, max_sec=hi,
+                       rules=rules, own_words=campaigns.hooks_allowed(campaign))
+
+        def tidy(t: float) -> float:  # a shot change just beside a cut would flash
+            near = min([a, *cuts, b], key=lambda c: abs(c - t))
+            return near if abs(near - t) < 0.35 else t
+
+        def whole_line(t: float, side: str) -> float:  # never start or stop in the middle of what someone says
+            line = next((s for s in lines if s["start"] + 0.1 < t < s["end"] - 0.1), None)
+            return line[side] if line and abs(line[side] - t) <= 2.5 else t
+        parts = []
+        for x, y in got["parts"]:
+            x, y = max(a, x), min(b, y)
+            piece = {"start": whole_line(tidy(x), "start"), "end": whole_line(tidy(y), "end")} if visual else snap_to_words({"start": x, "end": y}, words)
+            x, y = max(a, piece["start"]), min(b, piece["end"])
+            if y - x >= 0.7:
+                parts.append((round(x, 3), round(y, 3)))
+        later = parts[1:] if parts and _length(parts[:1]) <= 3.5 else parts  # only a short flash at the start may come from later
+        if not parts or any(n[0] < p[1] - 0.05 for p, n in zip(later, later[1:])) or not lo - 1 <= _length(parts) <= hi + 2:
+            return None
+        whole = (min(p[0] for p in parts), max(p[1] for p in parts))
+        if not all(moments.is_distinct(p, taken) for p in parts):
+            return None
+        return {**clip, "start": whole[0], "end": whole[1], "parts": parts if len(parts) > 1 else None, "hook_text": got["hook_text"] or clip.get("hook_text", "")}
+    except Exception as exc:
+        if ai.trouble(exc):
+            raise
+        log.exception("could not cut %s as a story", clip["title"])
+        return None
 
 
 def _english(claude, video: Path, segments: list[dict], words: list[dict], work: Path) -> tuple[list[dict], list[dict]]:
@@ -509,10 +592,15 @@ def review_mode(conn: sqlite3.Connection) -> bool:
     return db.get(conn, "review_mode", "on") == "on"
 
 
+def min_score(conn: sqlite3.Connection) -> int:
+    """No clip that Claude grades below this (out of 100) is made. 0 makes them all."""
+    return int(db.get(conn, "min_score", "") or os.environ.get("MIN_SCORE") or 75)
+
+
 def awaiting_review(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text, c.why, c.grades, c.checks,"
-        " c.end_sec - c.start_sec AS seconds, GROUP_CONCAT(p.platform, ', ') AS platforms,"
+        " COALESCE(json_extract(c.grades, '$.seconds'), c.end_sec - c.start_sec) AS seconds, GROUP_CONCAT(p.platform, ', ') AS platforms,"
         " MIN(p.scheduled_at) AS scheduled_at"
         " FROM clips c JOIN posts p ON p.clip_id = c.id WHERE p.status = 'review'"
         " GROUP BY c.id ORDER BY COALESCE(json_extract(c.grades, '$.score'), 0) DESC, c.id").fetchall()  # the best first
@@ -608,7 +696,7 @@ def post_now(conn: sqlite3.Connection, post_id: int) -> None:
 
 
 CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score, c.why, c.grades, c.hook_text, c.checks,"
-                " c.end_sec - c.start_sec AS seconds")
+                " COALESCE(json_extract(c.grades, '$.seconds'), c.end_sec - c.start_sec) AS seconds")
 
 
 def _clip_info(conn: sqlite3.Connection, c) -> dict | None:
@@ -1093,7 +1181,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                      + ", ".join(f"{a:.0f}-{b:.0f}" for a, b in have) + ")").strip()
             job.item["have"] = have
         rules = "\n\n".join(filter(None, (_with_notes(caption_rules(campaign), notes), example.rules(look))))
-        extra = min(remaining + 3, 2 * remaining)  # a few spares, so the second look has something to choose from
+        bar = min_score(conn) if arms["format"] == "short" and not job.whole else 0
+        extra = min(remaining + (6 if bar else 3), 2 * remaining)  # spares: some are dropped by the second look or graded too low
         want = min(asked or MIN_CLIPS_PER_UPLOAD, remaining) if job.item else 0
         visual = False
         if job.whole:
@@ -1125,7 +1214,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 segments, words = [], []  # over music Whisper invents a few words: never burn those in as captions
             mine = [c for c in (job.item or {}).get("caption", []) if c]
             fixed_words = bool(campaign.approved_captions)
-            most = remaining if fixed_words else min(remaining, len(mine) or remaining)
+            most = (extra if bar else remaining) if fixed_words or not mine else min(remaining, len(mine))
             clips, picked = _visual_clips(claude, video, src, job.item, segments, loud, lo, hi, most, min(want or most, most),
                                           rules, track_record(conn), work)
             if picked:
@@ -1155,11 +1244,24 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         _step(conn, 4, "making the clips")
         no_hook = False
         taken: list[tuple[float, float]] = list(have)  # the footage of the clips made so far: each must be different
+        weak: list[int] = []  # the scores of moments that were not good enough to make
+        tries = itertools.count()
+        first, last = (campaign.trim_start, src.duration - campaign.trim_end) if campaign else (0.0, src.duration)
+
+        def graded(clip: dict):
+            """What would be rendered for this cut, and Claude's grade for it, before any time is spent on making it."""
+            cut, start, end, spoken, at = video, clip["start"], clip["end"], words, None
+            if parts := clip.get("parts"):  # joined only once it is good enough
+                start, end, spoken, at = 0.0, _length(parts), _said(words, parts), lambda t: _moment_in(parts, t)
+            elif not visual and arms["format"] == "short":
+                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{next(tries)}.mp4", lo, look)
+            return cut, start, end, spoken, (finish(claude, cut, start, end, clip, spoken, campaign, rules, track_record(conn), work, needed=bool(bar), at=at)
+                                             if arms["format"] == "short" else {})
         for clip in clips:
             if queued >= remaining:
                 break  # the rest were spares
             if remaining > 1:
-                _step(conn, 4, f"making clip {queued + 1} of {min(remaining, queued + len(clips) - clips.index(clip))}")
+                _step(conn, 4, f"making clip {queued + 1} of {min(remaining, queued + len(clips) - clips.index(clip))}" + (f", if it scores {bar} or more" if bar else ""))
             if not visual and not moments.same_window(clip, segments):
                 log.info("skipping clip that crosses a transcript gap: %s", clip["title"])
                 continue
@@ -1191,7 +1293,6 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             if not moments.is_distinct((clip["start"], clip["end"]), taken):
                 log.info("skipping clip that repeats footage of one already made: %s", clip["title"])
                 continue
-            taken.append((clip["start"], clip["end"]))
             description = fixed
             if not fixed and campaign and campaign.disclosure_line:
                 # The campaign wants "caption text / #Ad on its own line / up to 3 hashtags" and nothing else.
@@ -1204,9 +1305,24 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 clip["end"] = min(clip["end"], clip["start"] + 59)
             slot = slot_at(first_slot, queued).strftime("%Y-%m-%d %H:%M:%S")
             token = secrets.token_hex(16)
-            cut, start, end, spoken = video, clip["start"], clip["end"], words
-            if not visual and arms["format"] == "short":
-                cut, start, end, spoken = _without_pauses(video, clip, words, loud, work / f"tight{queued}.mp4", lo, look)
+            cut, start, end, spoken, touch = graded(clip)
+            for n in range(STORY_CUTS if bar else 0):  # always once: a moment is not yet a story
+                if n and (_points(touch) >= bar or _points(touch) < bar - HOPELESS):
+                    break
+                if not (better := _story(claude, video, clip, touch, words, segments, visual, taken, lo, min(hi, 57), first, last, campaign, rules, work)):
+                    break
+                again = graded(better)
+                if _points(again[4]) >= _points(touch):
+                    clip, (cut, start, end, spoken, touch) = better, again
+            if _points(touch) < bar:
+                log.info("not making a clip that scores %s: %s", _points(touch), clip["title"])
+                weak.append(_points(touch))
+                continue
+            taken.extend(clip.get("parts") or [(clip["start"], clip["end"])])
+            if clip.get("parts"):
+                cut = media.join_parts(video, work / f"story{next(tries)}.mp4", clip["parts"], **_smooth([video]))
+            if touch.get("grades"):
+                touch["grades"]["seconds"] = round(end - start, 1)
             if job.whole:
                 frame = Layout("blur")
             else:
@@ -1215,14 +1331,13 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 frame = Layout("blur")
             elif look and frame and frame.kind == "blur" and look["framing"].startswith("fills"):
                 frame = Layout("track", keys=[(0.0, 0.5)])  # nobody to follow: the middle of the picture
-            touch = finish(claude, cut, start, end, clip, spoken, campaign, rules, track_record(conn), work) if arms["format"] == "short" else {}
             if frame and frame.kind == "blur" and not job.whole and not (look and look["framing"].startswith("whole")):
                 frame = _aim(claude, cut, start, end, work)
             if touch.get("hook"):
                 clip = {**clip, "hook_text": touch["hook"], "other_hooks": list(filter(None, [clip.get("hook_text"), *clip.get("other_hooks", [])]))[:2]}
             over = overlays.items(settings.data_dir, campaign.id) if campaign else []  # this campaign's banner and logo
             extras = {**({"grade": look["color"]} if look else {}), **({"over": over} if over else {}), **({"zooms": touch["zooms"]} if touch.get("zooms") and not (frame and frame.kind == "stack") else {})}
-            words_too = {k: touch[v] for k, v in (("key_words", "key_words"), ("cta", "cta")) if touch.get(v)}
+            words_too = {k: touch[v] for k, v in (("key_words", "key_words"), ("cta", "cta"), ("beats", "beats")) if touch.get(v)}
             words_too["label"] = campaigns.on_screen_label(campaign)
 
             def captions(hook: str) -> str:
@@ -1257,12 +1372,16 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             log.info("queued clip %s for %s at %s: %s", cur.lastrowid, platforms, slot, clip["title"])
         finished = True
         if 0 < queued < asked:
-            why = f"only {queued} part{'s were' if queued > 1 else ' was'} good enough"
+            why = (f"only {queued} scored {bar} or more. The best of the others got {max(weak)}, so I didn't make them" if weak
+                   else f"only {queued} part{'s were' if queued > 1 else ' was'} good enough")
             _note(conn, f"You asked for {asked}, but {why}. {db.get(conn, 'produce_note', '')}".strip())
         if queued and no_hook:
             _note(conn, f"{db.get(conn, 'produce_note', '')} No hook is on the screen, because this campaign has it turned off. If its "
                         "rules allow your own words on the video, open the campaign and tick \"Start with a big hook on the screen\".".strip())
-        if not queued:
+        if not queued and weak:
+            _note(conn, f'I made no clips from "{src.title}": none scored {bar} or more, even after cutting them again. The best got {max(weak)}. Try '
+                        "another video, or lower the score under Settings.")
+        elif not queued:
             _note(conn, f'No moment in "{src.title}" was strong enough to post. Try a different video.')
     except Exception as exc:
         outage = ai.trouble(exc) is not None

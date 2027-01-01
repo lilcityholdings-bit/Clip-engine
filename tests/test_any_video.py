@@ -68,6 +68,8 @@ def test_the_shape_follows_what_has_to_stay_visible():
     mixed = shape(face, face, (0, 1))  # full screen, and the shot that needs its width gets it
     assert (mixed.kind, mixed.ratio, mixed.whole) == ("window", 9 / 16, [(4.0, 6.0)]) and shape((0, 1), (0, 1), face).kind == "blur"
     assert layout.fit([(0, 5, 0.4, 0.5)], 1080, 1920).kind == "blur"
+    both = shape((0.22, 0.78), (0.22, 0.78), face)  # two people far apart: bigger than a thin strip
+    assert (both.kind, both.ratio, both.whole) == ("window", 4 / 3, [])
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
