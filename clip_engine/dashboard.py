@@ -174,6 +174,7 @@ main {{ padding-bottom:84px; }}
 {banner}
 <div class="tab on" id="tab-home">
 {next}
+{home_clips}
 {todo}
 {start}
 {engine_note}
@@ -1010,7 +1011,7 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
     scheduled = len(pipeline.scheduled_posts(conn))
     later = (f'<p class="muted">YouTube will post {scheduled} clip{"s" if scheduled > 1 else ""} by itself.</p>'
              if scheduled else "")
-    return card("All done &#10003;", f'<p>Nothing to do right now.</p>{later}'
+    return card("All done &#10003;", f'<p>{"Nothing to do right now." if pipeline.clip_library(conn) else "You have no clips right now. Add a video to make some."}</p>{later}'
                 f'<a class="button primary" {BIG} href="#own-video">Add a video</a>')
 
 
@@ -1065,7 +1066,7 @@ def _label_todo(conn) -> str:
 def _status(conn) -> str:
     """One line under the buttons saying what clip-making is doing or why it made nothing."""
     s = pipeline.status(conn)
-    if db.get(conn, "run_now") == "1" and db.get(conn, "paused") != "1":
+    if db.get(conn, "run_now") == "1" and db.get(conn, "paused") != "1" and (s or {}).get("state") != "running":  # else its real step
         s = {"state": "running", "text": "Starting now."}
     if not s:
         return ""
@@ -1317,12 +1318,14 @@ def _checklist_html(campaign) -> str:
 
 def _clip_href(c: dict) -> str:
     """A clip that needs you opens on Home, where every clip is decided and posted the same way; others open their page."""
-    needs = c["state"] == "waiting" or any(p["status"] == "ready" for p in c["posts"])
+    needs = not c.get("redone") and (c["state"] == "waiting" or any(p["status"] == "ready" for p in c["posts"]))
     return f'/?show={c["id"]}#next' if needs and c["has_video"] else f'/clip/{c["id"]}'
 
 
 def _clip_needs(c: dict) -> str:
     """One line saying what a clip is waiting for."""
+    if c.get("redone"):
+        return "<b>A new version is being made.</b> This one stays until it is ready"
     if c["state"] == "waiting":
         return '<b class="bad">Needs your approval</b>'
     if c["state"] == "approved":
@@ -1352,13 +1355,33 @@ def _clip_meta(c: dict) -> str:
     return f'{c["seconds"]:.0f}s &middot; {STATE_LABELS[c["state"]]}'
 
 
+def _clip_row(c: dict) -> str:
+    """One clip in a list: its picture, its big words (a campaign's own caption is the same on every clip) and what it waits for."""
+    e = html.escape
+    return (f'<a class="clip" href="{_clip_href(c)}">'
+            + (f'<video muted playsinline preload="metadata" data-src="/media/{e(c["media_token"])}.mp4#t=0.5"></video>'
+               if c["has_video"] and c["media_token"] else '<u></u>')
+            + f'<span><b>{e(c.get("hook_text") or c["title"])}</b><small>{_clip_needs(c)} &middot; {c["seconds"]:.0f}s</small></span><em>&#8250;</em></a>')
+
+
+def _home_clips(conn, shown: int | None = None) -> str:
+    """Home: your newest clips that can still be posted, so nobody has to look for them. The one in the big box isn't repeated."""
+    clips = [c for c in pipeline.clip_library(conn) if c["has_video"] and c["state"] != "posted" and c["id"] != shown]
+    if not clips:
+        return ""
+    more = f'<a class="button" {BIG} href="#clips">See all my clips</a>' if len(clips) > 4 else ""
+    return f'<section id="home-clips"><h2>{"More clips" if shown else "Your clips"} ({len(clips)})</h2>{"".join(map(_clip_row, clips[:4]))}{more}</section>'
+
+
 def _library(conn, settings: Settings) -> str:
     """Your clips: every recent clip, grouped by campaign. Tap one to open its own page."""
     clips = pipeline.clip_library(conn)
     running = (pipeline.status(conn) or {}).get("state") == "running"
-    if not clips and not running:
-        return ""
     e = html.escape
+    if not clips and not running:  # never a blank page: say there are none, and why
+        why = (pipeline.status(conn) or {}).get("text", "")
+        return (f'<section id="clips"><h2>Your clips</h2><p><b>No clips here right now.</b></p>{f"<p>{e(why)}</p>" if why else ""}'
+                f'<p class="muted">New clips show up here and on Home by themselves.</p><a class="button primary" {BIG} href="#own-video">Add a video</a></section>')
     names = {c.id: c.name for c in campaigns.load(settings.data_dir)}
     groups: dict[str, list[dict]] = {}
     for c in clips:
@@ -1371,14 +1394,8 @@ def _library(conn, settings: Settings) -> str:
     blocks = []
     for campaign_id, items in groups.items():
         items.sort(key=lambda c: c["state"] == "posted")  # what still needs you comes first
-        rows = "".join(
-            f'<a class="clip" href="{_clip_href(c)}">'
-            + (f'<video muted playsinline preload="metadata" data-src="/media/{e(c["media_token"])}.mp4#t=0.5"></video>'
-               if c["has_video"] and c["media_token"] else '<u></u>')
-            + f'<span><b>{e(c["title"])}</b><small>{_clip_needs(c)} &middot; {c["seconds"]:.0f}s</small></span><em>&#8250;</em></a>'
-            for c in items)
         blocks.append(f'<details open><summary>{e(names.get(campaign_id, campaign_id or "Other clips"))} '
-                      f'({len(items)})</summary>{rows}</details>')
+                      f'({len(items)})</summary>{"".join(map(_clip_row, items))}</details>')
     working = ('<p class="muted"><b>Making clips now.</b> New ones appear here in a few minutes; this page refreshes by '
                'itself.</p>' if running else "")
     waiting = sum(c["state"] == "waiting" for c in clips)
@@ -1959,6 +1976,8 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         banner = f'<section class="notice">{e(notice)}</section>'
     if error:
         banner = f'<section class="error">{e(error)}</section>'
+    task = _next_task(conn, settings, pick, show)
+    shown = re.search(r'href="/clip/(\d+)"', task)  # the clip in the big box
     return PAGE.format(
         banner=banner,
         start=_getting_started(conn, settings),
@@ -1972,7 +1991,7 @@ def render(conn, settings: Settings, notice: str = "", error: str = "", form_val
         campaigns_open=" open" if form_values or not campaigns.load(settings.data_dir) else "",
         todo=_todo(conn, settings),
         nav_clips=_badge(len(pipeline.awaiting_review(conn)) + sum(len(c['posts']) for c in pipeline.ready_to_post(conn)) + len(pending)),
-        next=_next_task(conn, settings, pick, show),
+        next=task, home_clips=_home_clips(conn, int(shown[1]) if shown else None),
         state=' <span class="bad">&middot; paused</span>' if paused else "",
         earned=f"{sum(r['estimated_usd'] for r in earn):,.2f}", views=f"{totals['views']:,}",
         posted=totals["posted"] or 0,

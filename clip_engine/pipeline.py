@@ -604,6 +604,8 @@ def awaiting_review(conn: sqlite3.Connection) -> list[dict]:
         " MIN(p.scheduled_at) AS scheduled_at"
         " FROM clips c JOIN posts p ON p.clip_id = c.id WHERE p.status = 'review'"
         " GROUP BY c.id ORDER BY COALESCE(json_extract(c.grades, '$.score'), 0) DESC, c.id").fetchall()  # the best first
+    redone = manual.being_redone(conn)
+    rows = [r for r in rows if r["id"] not in redone]
     return [dict(r) for r in rows]
 
 
@@ -673,7 +675,10 @@ def ready_to_post(conn: sqlite3.Connection) -> list[dict]:
         " p.platform, p.scheduled_at FROM clips c JOIN posts p ON p.clip_id = c.id WHERE p.status = 'ready'"
         " ORDER BY p.scheduled_at, c.id, p.platform").fetchall()
     clips: dict[int, dict] = {}
+    redone = manual.being_redone(conn)
     for r in rows:
+        if r["id"] in redone:
+            continue
         clip = clips.setdefault(r["id"], {k: r[k] for k in ("id", "title", "description", "campaign_id",
                                                               "media_token", "hook_text", "scheduled_at")} | {"posts": []})
         clip["posts"].append({"id": r["post_id"], "platform": r["platform"]})
@@ -732,7 +737,8 @@ def clip_library(conn: sqlite3.Connection, days: int = 14) -> list[dict]:
     hidden = set(json.loads(db.get(conn, HIDDEN_KEY, "[]")))
     rows = conn.execute(f"SELECT {CLIP_COLUMNS} FROM clips c WHERE c.created_at >= datetime('now', ?) ORDER BY c.id DESC",
                         (f"-{days} days",)).fetchall()
-    return [info for info in (_clip_info(conn, r) for r in rows if r["id"] not in hidden) if info]
+    redone = manual.being_redone(conn)
+    return [{**info, "redone": info["id"] in redone} for info in (_clip_info(conn, r) for r in rows if r["id"] not in hidden) if info]
 
 
 def clip_detail(conn: sqlite3.Connection, clip_id: int) -> dict | None:
@@ -801,8 +807,8 @@ def reject(conn: sqlite3.Connection, clip_id: int, why: str = "") -> None:
 
 
 def redo(conn: sqlite3.Connection, clip_id: int, notes: str, seconds: str = "") -> str:
-    """Reject a clip that hasn't been posted and queue its video again with the owner's changes. Returns a message
-    for the owner; the clip is only rejected when the original video is still here to make a new one from."""
+    """Queue a clip's video again with the owner's changes. Returns a message for the owner. The clip is only removed once
+    its new version is made: when that fails, or scores too low, the old one is still there."""
     notes = manual.clean_notes(notes)
     seconds = manual.clean_seconds(seconds) or manual.understand(notes)["seconds"]
     if not notes and not seconds:
@@ -813,18 +819,20 @@ def redo(conn: sqlite3.Connection, clip_id: int, notes: str, seconds: str = "") 
         return "That clip is gone."
     if conn.execute("SELECT 1 FROM posts WHERE clip_id = ?", (clip_id,)).fetchone() and not conn.execute(
             "SELECT 1 FROM posts WHERE clip_id = ? AND status != 'rejected'", (clip_id,)).fetchone():
-        return "That clip was already deleted or sent back. If you asked for a new version, it is on its way."
+        return "That clip was already deleted or sent back."
+    if clip_id in manual.being_redone(conn):
+        return "A new version is already on its way."
     item = manual.take_for_redo(conn, row["source_identifier"])
     if item is None:
         return "The original video is no longer saved (it is kept for 3 days). Upload it again with your instructions."
     earlier = (f" (an earlier version of this started at {row['start_sec']:.0f}s and ended at {row['end_sec']:.0f}s "
                f"and was rejected)" if item.get("kind") != "project" else " (an earlier version was rejected)")
-    manual.add(conn, {**item, "count": 1, "review": True, "redo": True, "attempts": 0,
+    manual.add(conn, {**item, "count": 1, "review": True, "redo": True, "replaces": clip_id, "attempts": 0,
                       "seconds": seconds or item.get("seconds", ""), "notes": manual.clean_notes(f"{notes}{earlier}"),
                       "avoid": [*item.get("avoid", []), [row["start_sec"], row["end_sec"]]]})
     conn.execute("UPDATE clips SET reject_why = ? WHERE id = ?", (notes[:300], clip_id))
-    delete_clip(conn, clip_id)
-    return "Got it. A new version is being made with your changes."
+    conn.commit()
+    return "Got it. A new version is being made with your changes. Your old clip stays until the new one is ready."
 
 
 def snap_to_words(clip: dict, words: list[dict]) -> dict:
@@ -1173,9 +1181,10 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         talking = moments.talks_enough(words, heard) and not given  # a film or trailer with subtitles is carried by its picture too
         _step(conn, 3, "choosing the best moments")
         # Clips of this same video that you already have (you are redoing one of them, or asked again): never repeat them.
+        redone = manual.being_redone(conn) | {(job.item or {}).get("replaces")}
         have = [(r["start_sec"], r["end_sec"]) for r in conn.execute(
-            "SELECT start_sec, end_sec FROM clips c WHERE source_identifier = ? AND " + db.NOT_REJECTED,
-            (src.identifier,))] if job.item and not job.whole else []
+            "SELECT id, start_sec, end_sec FROM clips c WHERE source_identifier = ? AND " + db.NOT_REJECTED,
+            (src.identifier,)) if r["id"] not in redone] if job.item and not job.whole else []
         if have:
             notes = (f"{notes} (Other clips from this video already use these seconds, so choose footage outside them: "
                      + ", ".join(f"{a:.0f}-{b:.0f}" for a, b in have) + ")").strip()
@@ -1371,6 +1380,9 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             queued += 1
             log.info("queued clip %s for %s at %s: %s", cur.lastrowid, platforms, slot, clip["title"])
         finished = True
+        old = (job.item or {}).get("replaces")
+        if old and queued:
+            delete_clip(conn, old)
         if 0 < queued < asked:
             why = (f"only {queued} scored {bar} or more. The best of the others got {max(weak)}, so I didn't make them" if weak
                    else f"only {queued} part{'s were' if queued > 1 else ' was'} good enough")
@@ -1378,7 +1390,10 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         if queued and no_hook:
             _note(conn, f"{db.get(conn, 'produce_note', '')} No hook is on the screen, because this campaign has it turned off. If its "
                         "rules allow your own words on the video, open the campaign and tick \"Start with a big hook on the screen\".".strip())
-        if not queued and weak:
+        if not queued and old:
+            _note(conn, "I couldn't make a better version" + (f": the best try scored {max(weak)}, and you asked for {bar} or more" if weak else "")
+                  + ". I kept your old clip. It is under Your clips.")
+        elif not queued and weak:
             _note(conn, f'I made no clips from "{src.title}": none scored {bar} or more, even after cutting them again. The best got {max(weak)}. Try '
                         "another video, or lower the score under Settings.")
         elif not queued:
@@ -1399,8 +1414,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             manual.add(conn, job.item, front=True)
         elif job.item and job.item.get("kind") in ("file", "project"):
             attempts = job.item.get("attempts", 0) + 1
-            if queued and job.item.get("review"):
-                manual.keep_for_redo(conn, src.identifier, {**job.item, "redo": False, "attempts": 0})  # a few days
+            if (queued or (finished and job.item.get("replaces"))) and job.item.get("review"):
+                manual.keep_for_redo(conn, src.identifier, {**job.item, "redo": False, "replaces": None, "attempts": 0})  # a few days
             elif finished or queued or attempts >= MAX_UPLOAD_ATTEMPTS:
                 if not manual.needed_again(conn, job.item):
                     manual.discard(job.item)  # used (or given up on): free the disk

@@ -162,6 +162,12 @@ def queue(conn: sqlite3.Connection) -> list[dict]:
     return json.loads(db.get(conn, QUEUE_KEY, "[]"))
 
 
+def being_redone(conn: sqlite3.Connection) -> set[int]:
+    """Clips a new version was asked for and isn't ready yet. They are kept until it is."""
+    inflight = db.get(conn, INFLIGHT_KEY, "")
+    return {i["replaces"] for i in queue(conn) + ([json.loads(inflight)] if inflight else []) if i.get("replaces")}
+
+
 def add(conn: sqlite3.Connection, item: dict, front: bool = False) -> None:
     items = queue(conn)
     db.put(conn, QUEUE_KEY, json.dumps([item] + items if front else items + [item]))

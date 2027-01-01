@@ -1271,7 +1271,7 @@ def test_clip_pages_need_the_password_and_the_library_says_when_clips_are_being_
     with pytest.raises(urllib.error.HTTPError) as err:
         _get(f"{base}/clip/1", None)
     assert err.value.code == 401
-    assert 'id="clips"' not in _get(base + "/", "s3cret").read().decode()  # nothing yet, nothing running
+    assert "No clips here right now." in _get(base + "/", "s3cret").read().decode().split('id="clips"')[1]  # never a blank page
     pipeline.set_status(conn, "running", "Making clips now.")
     page = _get(base + "/", "s3cret").read().decode()
     assert 'id="clips"' in page and "Making clips now." in page.split('id="clips"')[1]
@@ -1799,7 +1799,7 @@ def test_a_rejected_clip_can_be_redone_with_new_instructions_while_its_video_is_
     cid = conn.execute("SELECT id FROM clips").fetchone()[0]
     assert pipeline.redo(conn, cid, "  ") == "Say what you want changed first."
     assert pipeline.redo(conn, cid, "make it shorter and start on the joke").startswith("Got it")
-    assert {r[0] for r in conn.execute("SELECT status FROM posts WHERE clip_id = ?", (cid,))} == {"rejected"}
+    assert {r[0] for r in conn.execute("SELECT status FROM posts WHERE clip_id = ?", (cid,))} == {"review"}  # kept until the new one is made
     [queued] = manual.queue(conn)
     assert queued["ref"] == str(video) and queued["count"] == 1 and queued["review"] and queued["redo"]
     assert "make it shorter and start on the joke" in queued["notes"] and "was rejected" in queued["notes"]
