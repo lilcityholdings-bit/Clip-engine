@@ -5,6 +5,8 @@ Three layouts, best first:
             the vertical frame, top and bottom, with captions on the seam.
 - "track":  one main speaker → a 9:16 crop that follows their face, jumping when
             the camera cuts to a different angle or person.
+- "window": a wide film or game → a taller cut of it (full screen, 4:5 or square) that
+            follows what matters in each shot, over a blurred fill. Shots that need their full width get it.
 - "blur":   no clear faces → the whole frame over a blurred fill.
 """
 from dataclasses import dataclass, field
@@ -23,8 +25,10 @@ FACE_ZOOM = 3.0            # stacked halves are this many face-heights tall
 
 @dataclass
 class Layout:
-    kind: str                                              # stack | track | blur
-    keys: list[tuple[float, float]] = field(default_factory=list)  # track: (seconds, center)
+    kind: str                                              # stack | track | window | blur
+    keys: list[tuple[float, float]] = field(default_factory=list)  # track, window: (seconds, center)
+    ratio: float = 9 / 16                                  # window: width / height of the picture
+    whole: list[tuple[float, float]] = field(default_factory=list)  # window: (from, to) seconds shown uncut instead
     left: float = 0.0                                      # stack: face centers (fraction of width)
     right: float = 0.0
     left_y: float = 0.4                                    # stack: face centers (fraction of height)
@@ -121,8 +125,23 @@ def choose(samples: list[tuple[float, list[tuple[float, float]]]]) -> Layout:
     return Layout("track", keys=merged)
 
 
-def crop_width(height: int) -> int:
-    return int(height * 9 / 16) // 2 * 2
+ROOMY = 0.5  # a shape is used when it shows all that matters for this share of the clip; the other shots are shown whole
+
+
+def fit(shots: list[tuple[float, float, float, float]], width: int, height: int) -> Layout:
+    """The tallest picture that keeps what matters. shots: (start, seconds, left, right), the last two as fractions of the width."""
+    total = sum(s[1] for s in shots) or 1
+    keys = [(start, (left + right) / 2) for start, _, left, right in shots]
+    for kind, ratio in (("track", 9 / 16), ("window", 4 / 5), ("window", 1.0)):
+        shown = height * ratio / width
+        whole = [(s[0], s[0] + s[1]) for s in shots if s[3] - s[2] > shown * 1.1]
+        if shown < 1 and sum(b - a for a, b in whole) <= (1 - ROOMY) * total:
+            return Layout("window" if whole else kind, keys=keys, ratio=ratio, whole=whole)
+    return Layout("blur")
+
+
+def crop_width(height: int, ratio: float = 9 / 16) -> int:
+    return int(height * ratio) // 2 * 2
 
 
 def crop_x(width: int, crop_w: int, center: float) -> int:
@@ -133,7 +152,7 @@ def track_expr(width: int, crop_w: int, keys: list[tuple[float, float]]) -> str:
     """ffmpeg expression for the crop's x position over time (t = seconds into the clip)."""
     expr = str(crop_x(width, crop_w, keys[-1][1]))
     for (t_next, _), (_, c) in zip(reversed(keys[1:]), reversed(keys[:-1])):
-        expr = f"if(lt(t\\,{t_next:.2f})\\,{crop_x(width, crop_w, c)}\\,{expr})"
+        expr = f"if(lt(t\\,{t_next:.3f})\\,{crop_x(width, crop_w, c)}\\,{expr})"
     return expr
 
 
@@ -142,6 +161,16 @@ def filter_graph(layout: Layout, width: int, height: int, subs: str) -> str:
     if layout.kind == "track" and crop_width(height) < width:
         w = crop_width(height)
         return f"[0:v]crop={w}:{height}:{track_expr(width, w, layout.keys)}:0,scale=1080:1920,setsar=1,subtitles={subs}[v]"
+    if layout.kind == "window" and crop_width(height, layout.ratio) < width:
+        w = crop_width(height, layout.ratio)
+        if layout.whole:
+            uncut = "+".join(f"gte(t\\,{a:.3f})*lt(t\\,{b:.3f})" for a, b in layout.whole)
+            back = f"[0:v]split=3[a][b][c];[a]{BLUR}[far];[c]scale=1080:-2,setsar=1[all];[far][all]overlay=(W-w)/2:(H-h)/2[bg];"
+            only = f":enable=not({uncut})"
+        else:
+            back, only = f"[0:v]split=2[a][b];[a]{BLUR}[bg];", ""
+        return (f"{back}[b]crop={w}:{height}:{track_expr(width, w, layout.keys)}:0,"
+                f"scale=1080:{int(1080 / layout.ratio) // 2 * 2},setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2{only},subtitles={subs}[v]")
     if layout.kind == "stack":
         # Each person gets a 1080x960 half: a 9:8 region around their face, zoomed so the
         # face fills about a third of the height (head and shoulders), never beyond the frame.

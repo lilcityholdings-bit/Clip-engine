@@ -30,7 +30,7 @@ if TYPE_CHECKING:  # the Anthropic library takes ~45 MB; only the clip-making pr
 from . import ai, campaigns, checks, db, example, hooks, manual, media, moments, narrate, overlays, policy, sources, strategy, trends
 from .config import Settings
 from .db import clips_today, posts_today
-from .layout import Layout
+from .layout import Layout, fit
 from .platforms import ALL_PLATFORMS, PublishError, is_manual, next_slot, slot_at
 from .youtube import YouTube
 
@@ -223,6 +223,47 @@ def finish(claude, video: Path, start: float, end: float, clip: dict, words: lis
     except Exception:
         log.exception("could not put the last touches on %s", clip["title"])
         return {}
+
+
+def _english(claude, video: Path, segments: list[dict], words: list[dict], work: Path) -> tuple[list[dict], list[dict]]:
+    """Captions are in English, also when the video isn't. Lines that can't be put in English are left out, never shown as empty boxes."""
+    other = [s for s in segments if moments.foreign(s["text"])]
+    if not other:
+        return segments, words
+    said: list[str] = []
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        for n in range(0, len(other), 40):
+            said += ai.in_english(claude, [(s, media.frame_at(video, work / "line.jpg", (s["start"] + s["end"]) / 2)) for s in other[n:n + 40]])
+    except Exception as exc:
+        if (ai.trouble(exc) or ("",))[0] == "account":
+            raise
+        log.exception("could not put the words in English")
+    said += [""] * (len(other) - len(said))
+    kept = [s for s in segments if s not in other] + [{**s, "text": text} for s, text in zip(other, said) if text and not moments.foreign(text)]
+    fresh = [w for s, text in zip(other, said) if text and not moments.foreign(text) for w in moments.spread(text, s["start"], s["end"])]
+    own = [w for w in words if not moments.foreign(w["word"]) and not any(s["start"] - 0.05 <= w["start"] < s["end"] for s in other)]
+    return sorted(kept, key=lambda s: s["start"]), sorted(own + fresh, key=lambda w: w["start"])
+
+
+def _aim(claude, video: Path, start: float, end: float, work: Path) -> Layout:
+    """How a wide picture with no clear face to follow fills a phone screen: Claude says what matters in each shot."""
+    try:
+        width, height = media._dimensions(video)
+        if width <= height * 1.2:
+            return Layout("blur")
+        edges = [0.0]
+        for cut in media.scene_cuts(video, start=start, seconds=end - start):
+            if cut - edges[-1] >= 0.5 and end - start - cut >= 0.3:
+                edges.append(cut)
+        if len(edges) > 30:  # a montage that fast is best shown whole
+            return Layout("blur")
+        lengths = [b - a for a, b in zip(edges, [*edges[1:], end - start])]
+        seen = ai.aim(claude, [media.frame_at(video, work / "aim.jpg", start + a + n / 2) for a, n in zip(edges, lengths)])
+        return fit([(a, n, *s) for a, n, s in zip(edges, lengths, seen)], width, height)
+    except Exception:
+        log.exception("could not aim the picture; showing it whole")
+        return Layout("blur")
 
 
 def _smooth(videos: list[Path]) -> dict:
@@ -1026,7 +1067,11 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         # Go straight to the most replayed parts when YouTube has that data.
         windows = moments.windows(src.heatmap, src.duration)
         segments, words, loud = [], [], []
-        if not job.whole and media.has_audio(video):  # a silent file can't be transcribed
+        given = (job.item or {}).get("subtitles") if not job.whole else None
+        if given:  # the exact words came with the video
+            loud = _measure("sound", media.loudness, video) if media.has_audio(video) else []
+            segments, words = moments.from_subtitles(given)
+        elif not job.whole and media.has_audio(video):  # a silent file can't be transcribed
             loud = _measure("sound", media.loudness, video)
             if not windows and src.duration > media.MAX_TRANSCRIBE_SEC:
                 windows = moments.loud_windows(loud, src.duration)  # too long to hear it all: listen where it is loudest
@@ -1035,8 +1080,9 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                                                      for t in moments.asked_times(notes) if not src.duration or t < src.duration)])
             with _still_going(settings):
                 segments, words = media.transcribe(video, settings.whisper_model, windows or None)
+            segments, words = _english(claude, video, segments, words, work)
         heard = sum(b - a for a, b in windows) or min(src.duration, media.MAX_TRANSCRIBE_SEC)
-        talking = moments.talks_enough(words, heard)
+        talking = moments.talks_enough(words, heard) and not given  # a film or trailer with subtitles is carried by its picture too
         _step(conn, 3, "choosing the best moments")
         # Clips of this same video that you already have (you are redoing one of them, or asked again): never repeat them.
         have = [(r["start_sec"], r["end_sec"]) for r in conn.execute(
@@ -1170,6 +1216,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             elif look and frame and frame.kind == "blur" and look["framing"].startswith("fills"):
                 frame = Layout("track", keys=[(0.0, 0.5)])  # nobody to follow: the middle of the picture
             touch = finish(claude, cut, start, end, clip, spoken, campaign, rules, track_record(conn), work) if arms["format"] == "short" else {}
+            if frame and frame.kind == "blur" and not job.whole and not (look and look["framing"].startswith("whole")):
+                frame = _aim(claude, cut, start, end, work)
             if touch.get("hook"):
                 clip = {**clip, "hook_text": touch["hook"], "other_hooks": list(filter(None, [clip.get("hook_text"), *clip.get("other_hooks", [])]))[:2]}
             over = overlays.items(settings.data_dir, campaign.id) if campaign else []  # this campaign's banner and logo

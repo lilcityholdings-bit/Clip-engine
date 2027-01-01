@@ -196,15 +196,18 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
     if short and cta and end - start >= CTA_FROM_SEC:
         lines.append(f"Dialogue: 1,{_ass_time(end - start - CTA_SECONDS)},{_ass_time(end - start)},Hook,{{\\fad(150,0)}}{_clean(cta)}")
     strong = {_bare(k) for k in key_words or []} - {""} if not look else set()
-    for i in range(0, len(clip_words), per_chunk):
-        chunk = clip_words[i:i + per_chunk]
+    chunks: list[list[dict]] = []
+    for w in clip_words:  # never the end of one sentence and the start of the next together
+        over = not chunks or len(chunks[-1]) == per_chunk or (short and re.search(r"[.!?]\W*$", chunks[-1][-1]["word"]))
+        chunks.append([w]) if over else chunks[-1].append(w)
+    for i, chunk in enumerate(chunks):
         texts = [_clean(w["word"]).upper() if short and capitals else _clean(w["word"]) for w in chunk]
         if not short:
             lines.append(f"Dialogue: 0,{_ass_time(chunk[0]['start'] - start)},"
                          f"{_ass_time(chunk[-1]['end'] - start)},Default,{' '.join(texts)}")
             continue
         # One event per word, so the word being spoken is highlighted.
-        next_start = clip_words[i + per_chunk]["start"] if i + per_chunk < len(clip_words) else None
+        next_start = chunks[i + 1][0]["start"] if i + 1 < len(chunks) else None
         for j, w in enumerate(chunk):
             if j + 1 < len(chunk):
                 until = chunk[j + 1]["start"]
@@ -352,10 +355,10 @@ def add_voice(video: Path, voice: Path, out: Path, at: float, captions: str = ""
         subs.unlink(missing_ok=True)
 
 
-def scene_cuts(video: Path, threshold: float = 0.3) -> list[float]:
-    """Times (seconds) where the picture changes shot, found on a small copy of the video so it is quick."""
+def scene_cuts(video: Path, threshold: float = 0.3, start: float = 0, seconds: float = 0) -> list[float]:
+    """Times (seconds, counted from `start`) where the picture changes shot, found on a small copy of the video so it is quick."""
     result = subprocess.run(
-        ["ffmpeg", "-v", "info", "-an", "-i", str(video), "-vf", f"scale=320:-2,select='gt(scene,{threshold})',showinfo",
+        ["ffmpeg", "-v", "info", "-an", *(["-ss", f"{start:.3f}", "-t", f"{seconds:.3f}"] if seconds else []), "-i", str(video), "-vf", f"scale=320:-2,select='gt(scene,{threshold})',showinfo",
          "-f", "null", "-"], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg scene detection failed: {result.stderr[-1000:]}")

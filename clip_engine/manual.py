@@ -274,6 +274,22 @@ def clean_captions(value: str) -> list[str]:
 NOTES_MAX = 1500  # talking fills a box faster than typing
 
 
+def clean_subtitles(text: str) -> list[list]:
+    """A subtitle file (.srt or .vtt) as [start, end, words]. Its words become the captions, instead of what was heard."""
+    def seconds(stamp: str) -> float:
+        h, m, s = (["0"] + stamp.replace(",", ".").split(":"))[-3:]
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    stamp = r"((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})"
+    lines = []
+    for block in re.split(r"\n\s*\n", (text or "").replace("\r", "")):
+        found = re.search(stamp + r"\s*-->\s*" + stamp + r"[^\n]*\n(.+)", block, re.S)
+        if found:
+            start, end, words = seconds(found[1]), seconds(found[2]), clean_text(re.sub(r"<[^>]*>", "", found[3]), 300)
+            if words and end > start:
+                lines.append([start, end, words])
+    return sorted(lines)[:3000]
+
+
 def clean_notes(value: str) -> str:
     """The owner's own instructions for how a video should be cut (kept short; control characters removed)."""
     text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", value or "")).strip()

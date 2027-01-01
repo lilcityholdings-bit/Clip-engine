@@ -65,7 +65,7 @@ def test_small_background_faces_are_ignored():
 def test_track_expression_and_graphs():
     keys = [(0.0, 0.3), (3.0, 0.7), (6.5, 0.3)]
     expr = layout.track_expr(1920, 606, keys)
-    assert expr == "if(lt(t\\,3.00)\\,273\\,if(lt(t\\,6.50)\\,1041\\,273))"
+    assert expr == "if(lt(t\\,3.000)\\,273\\,if(lt(t\\,6.500)\\,1041\\,273))"
     assert "crop=606:1080:if(" in layout.filter_graph(layout.Layout("track", keys=keys), 1920, 1080, "s.ass")
     stack = layout.filter_graph(layout.Layout("stack", left=0.25, right=0.75), 1920, 1080, "s.ass")
     assert "vstack" in stack and "crop=1214:1080:0:0" in stack and "crop=1214:1080:706:0" in stack

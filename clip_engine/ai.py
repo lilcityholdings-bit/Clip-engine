@@ -582,6 +582,37 @@ def finish(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], *, se
             "zooms": zooms[:5], "key_words": [k for k in got["key_words"] if k.strip()][:8], "hook": words["hook_text"], "cta": words["call_to_action"][:40]}
 
 
+def in_english(client: anthropic.Anthropic, lines: list[tuple[dict, bytes]]) -> list[str]:
+    """What is said in another language, in English, line for line. Each comes with the picture at that moment."""
+    content: list[dict] = [{"type": "text", "text": (
+        "These lines were heard in a video that is not in English, by a program that often mishears. Give each one in English for captions. If English "
+        "subtitles are printed on the picture, copy those exactly. Otherwise translate what was most likely said, using the pictures and the "
+        "other lines: short, natural, spoken English, never more than is said. If you can't tell, give empty text rather than a guess. "
+        f"Return exactly {len(lines)} lines, in the same order.")}]
+    for n, (line, jpeg) in enumerate(lines, 1):
+        content += [{"type": "text", "text": f"{n}. [{line['start']:.1f}-{line['end']:.1f}s] {line['text'].strip()}"}, _image(jpeg)]
+    got = _json_call(client, content, _object(lines={"type": "array", "items": TEXT}), effort="medium")["lines"]
+    if len(got) != len(lines):
+        raise ValueError(f"asked for {len(lines)} lines, got {len(got)}")
+    return [" ".join(g.split()) for g in got]
+
+
+def aim(client: anthropic.Anthropic, frames: list[bytes]) -> list[tuple[float, float]]:
+    """For each shot of a wide video, the part a narrow phone picture must keep: (left, right) as fractions of its width."""
+    content: list[dict] = [{"type": "text", "text": (
+        "A wide video is being cropped to a tall phone screen. Each picture is one shot, in order. For each, say which part from left to right has to "
+        "stay visible: left and right, in percent of the width (0 is the left edge, 100 the right edge). Keep it as narrow as the shot allows: "
+        "the face and shoulders of the person who matters most (who talks, reacts or acts), or the object it is about. Take in a second person only when "
+        "the shot makes no sense without both. Scenery, empty space, walls and people in the background don't count. A game's menu, map or numbers "
+        f"count only when the shot is about them. Return exactly {len(frames)} shots.")}]
+    for n, jpeg in enumerate(frames, 1):
+        content += [{"type": "text", "text": f"Shot {n}:"}, _image(jpeg)]
+    got = _json_call(client, content, _object(shots={"type": "array", "items": _object(left=NUMBER, right=NUMBER)}), effort="low")["shots"]
+    if len(got) != len(frames):
+        raise ValueError(f"asked for {len(frames)} shots, got {len(got)}")
+    return [(max(0.0, min(s["left"], s["right"]) / 100), min(1.0, max(s["left"], s["right"]) / 100)) for s in got]
+
+
 def _turned_down(rejected: list[dict]) -> str:
     return ("\nThe owner turned these down. Fix what they said is wrong, and write something clearly different, with a new start:\n"
             + "\n".join(f'- "{r["script"]}" Why: {r["why"]}' for r in rejected))

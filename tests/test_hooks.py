@@ -257,7 +257,7 @@ def test_a_restart_halfway_only_makes_the_rest(tmp_path, monkeypatch):
     item = manual.take_for_redo(conn, conn.execute("SELECT source_identifier FROM clips").fetchone()[0])
     manual.add(conn, {**item, "count": 2, "attempts": 1})
     pipeline.produce(conn, Settings(data_dir=tmp_path), claude, None, {"tiktok": FakePub("tiktok")}, 2)
-    asked = [str(c.kwargs["messages"][0]["content"][-1]) for c in claude.beta.messages.create.call_args_list if "Return" in str(c)]
+    asked = [str(c.kwargs["messages"][0]["content"][-1]) for c in claude.beta.messages.create.call_args_list if "different moments" in str(c)]
     assert "Return 1 to 1 different moments" in asked[-1] and "Return 2 to 2 different moments" in asked[0]
 
 

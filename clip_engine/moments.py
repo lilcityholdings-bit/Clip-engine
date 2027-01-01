@@ -121,6 +121,28 @@ def talks_enough(words: list[dict], seconds: float) -> bool:
     return has_speech(words) and (seconds <= 0 or len(words) / (seconds / 60) >= MIN_WORDS_PER_MIN)
 
 
+def spread(text: str, start: float, end: float) -> list[dict]:
+    """A line of known words, timed across the seconds it is on screen: longer words take longer."""
+    parts = text.split()
+    each, at, out = (end - start) / max(1, sum(len(p) + 2 for p in parts)), start, []
+    for p in parts:
+        out.append({"start": round(at, 3), "end": round(at + each * (len(p) + 2), 3), "word": " " + p})
+        at += each * (len(p) + 2)
+    return out
+
+
+def from_subtitles(lines: list[list]) -> tuple[list[dict], list[dict]]:
+    """(segments, words) as if they had been heard, from [start, end, words] lines."""
+    segments = [{"start": a, "end": b, "text": text, "window": 0, "energy": 1.0} for a, b, text in lines]
+    return segments, [w for a, b, text in lines for w in spread(text, a, b)]
+
+
+def foreign(text: str) -> bool:
+    """Written in letters our captions can't show (Japanese, Arabic, Russian...): they would come out as empty boxes."""
+    letters = [c for c in text if c.isalpha()]
+    return sum(ord(c) > 0x24F for c in letters) > 0.2 * len(letters)
+
+
 def asked_times(notes: str) -> list[float]:
     """Times (seconds) the owner mentioned: "start at 1:20", "around 12 minutes", "45 seconds in"."""
     text = (notes or "").lower()
