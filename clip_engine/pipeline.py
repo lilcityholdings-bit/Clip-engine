@@ -1147,6 +1147,7 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
             over = overlays.items(settings.data_dir, campaign.id) if campaign else []  # this campaign's banner and logo
             extras = {**({"grade": look["color"]} if look else {}), **({"over": over} if over else {}), **({"zooms": touch["zooms"]} if touch.get("zooms") and not (frame and frame.kind == "stack") else {})}
             words_too = {k: touch[v] for k, v in (("key_words", "key_words"), ("cta", "cta")) if touch.get(v)}
+            words_too["label"] = campaigns.on_screen_label(campaign)
 
             def captions(hook: str) -> str:
                 return media.captions_ass(spoken, start, end, arms["format"], hook, center=bool(frame and frame.kind == "stack"), look=look,

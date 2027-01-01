@@ -182,14 +182,14 @@ def test_a_campaign_clip_is_checked_against_its_rules(tmp_path, monkeypatch):
     checks.run(conn, settings, cid)
     got = checks.info(dict(_row(conn, cid)))
     text = " ".join(got["problems"])
-    assert all(w in text for w in ("30 frames a second", "no sound", "banner or logo", "#OneState")) and not got["looked"]
+    assert all(w in text for w in ("30 frames a second", "no sound", "banner or logo", "#OneState", "say it's an ad")) and not got["looked"]
     claude = _answers({"problems": ["The code is for before and after videos, but this is a shootout."]})
     checks.run(conn, settings, cid, claude)
     got = checks.info(dict(_row(conn, cid)))
     assert got["looked"] and "shootout" in got["problems"][-1] and "shootout" in dashboard._heads_up(dict(_row(conn, cid)))
     assert "ONESTATE19 is for" in claude.beta.messages.create.call_args.kwargs["messages"][0]["content"][0]["text"]
     checks.run(conn, settings, cid, _answers())  # Claude not answering keeps what was measured
-    assert len(checks.info(dict(_row(conn, cid)))["problems"]) == 4 and camp.id == "pod"
+    assert len(checks.info(dict(_row(conn, cid)))["problems"]) == 5 and camp.id == "pod"
     checks.run(conn, settings, 999)
 
 

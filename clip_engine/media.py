@@ -107,6 +107,8 @@ def add_energy(segments: list[dict]) -> None:
 WHITE, YELLOW, BLACK, SHADOW = "&H00FFFFFF", "&H0000E6FF", "&H00000000", "&H64000000"
 HOOK_SECONDS = 3.0
 CTA_SECONDS = 2.5    # the call to action, at the very end
+LABEL_SECONDS = 5.0  # "#Ad" on a paid clip, from its first frame
+LABEL_TOP = 815      # between the room for top banners and the hook, and the room for bottom banners and captions
 CTA_FROM_SEC = 8.0   # a clip shorter than this has no room for one after its hook
 ZOOM, ZOOM_SEC = 1.14, 1.4  # a quick closer look at a big moment
 FONTS = Path(__file__).parent / "fonts"  # Montserrat ExtraBold, SIL Open Font License (see the license file beside it)
@@ -136,14 +138,14 @@ def _clean(text: str) -> str:
 
 def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: str = "",
                  center: bool = False, look: dict | None = None, hook_top: int = 260, words_up: int = 0,
-                 key_words: list[str] | None = None, cta: str = "") -> str:
+                 key_words: list[str] | None = None, cta: str = "", label: str = "") -> str:
     """Burned-in captions.
 
     Shorts: 3-word chunks in the lower third with the spoken word highlighted, plus
     an optional hook line at the top for the first few seconds. Long clips: plain
     8-word lines at the bottom. `look` is an example's style (see example.py) and changes the Shorts' text only.
     hook_top and words_up keep the words clear of a banner (see overlays.room). key_words stand out in green. cta: what to do
-    next, on screen for the last seconds.
+    next, on screen for the last seconds. label: says the clip is paid for ("#Ad"), on the left from the first frame.
     """
     short = fmt == "short"
     res, size, margin, per_chunk = ((1080, 1920), 92, 520, 3) if short else ((1920, 1080), 54, 60, 8)
@@ -188,6 +190,9 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
     lines = []
     if short and hook:
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(min(HOOK_SECONDS, end - start))},Hook,{{\\fad(0,200)}}{_clean(hook)}")
+    if short and label:
+        lines.append(f"Dialogue: 2,{_ass_time(0)},{_ass_time(min(LABEL_SECONDS, end - start))},Hook,"
+                     f"{{\\an7\\pos(50,{LABEL_TOP})\\fs52}}{_clean(label)}")
     if short and cta and end - start >= CTA_FROM_SEC:
         lines.append(f"Dialogue: 1,{_ass_time(end - start - CTA_SECONDS)},{_ass_time(end - start)},Hook,{{\\fad(150,0)}}{_clean(cta)}")
     strong = {_bare(k) for k in key_words or []} - {""} if not look else set()

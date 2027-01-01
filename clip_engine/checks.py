@@ -31,6 +31,8 @@ def measured(settings: Settings, campaign, row, video: Path) -> list[str]:
         found.append("This clip has no sound. Add narration if the campaign allows it.")
     if re.search(r"\b(?:banner|logo)\b", campaign.rules or "", re.I) and not overlays.items(settings.data_dir, campaign.id):
         found.append("The rules mention a banner or logo and none is added. Open the campaign's Banner and logo page.")
+    if not re.search(r"#ad\b|#sponsored\b|paid partnership|advertisement", row["description"] or "", re.I):
+        found.append("The caption doesn't say it's an ad. Put #Ad at the start of it, and turn on the app's paid label when you post.")
     for tag in (campaign.caption_required or "").split():
         if tag.lower() not in (row["description"] or "").lower():
             found.append(f"The caption is missing {tag}.")

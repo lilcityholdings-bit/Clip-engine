@@ -357,7 +357,7 @@ def test_produce_campaign_mode_end_to_end(conn, tmp_path, monkeypatch):
     captured_hooks = []
     real_captions = media.captions_ass
     monkeypatch.setattr(media, "captions_ass",
-                        lambda w, s, e, f, hook="", center=False, look=None: captured_hooks.append((hook, center))
+                        lambda w, s, e, f, hook="", center=False, look=None, **k: captured_hooks.append((hook, center))
                         or real_captions(w, s, e, f, hook, center))
     claude = _claude_returning({"clips": [
         {"start": 1, "end": 37, "title": "Clip", "description": "desc", "tags": ["a"], "hook_text": "Wait for it",

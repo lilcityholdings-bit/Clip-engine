@@ -5,7 +5,8 @@ import subprocess
 
 import pytest
 
-from clip_engine import ai, dashboard, db, hooks, layout, media, moments, pipeline
+from clip_engine import ai, campaigns, checks, dashboard, db, hooks, layout, media, moments, pipeline
+from clip_engine.config import Settings
 from tests.test_hooks import PLAN, _mixed
 from tests.test_smart_cuts import _answers
 
@@ -76,3 +77,24 @@ def test_the_best_clip_is_shown_first(tmp_path):
                      " VALUES (?, 's', 0, 9, 't', 'd', '[]', '{}', 'f', ?, ?)", (n, str(n), grades))
         conn.execute("INSERT INTO posts (clip_id, platform, status, scheduled_at) VALUES (?, 'tiktok', 'review', datetime('now'))", (n,))
     assert [c["id"] for c in pipeline.awaiting_review(conn)] == [3, 2, 1]
+
+
+def test_a_paid_clip_says_so_on_the_video_and_your_own_does_not(tmp_path):
+    assert campaigns.on_screen_label(campaigns.OWN) == campaigns.on_screen_label(None) == ""
+    camp = campaigns.Campaign(id="p", name="P", program_url="https://w", rate_per_1k_views=1, sources=[])
+    assert campaigns.on_screen_label(camp) == "#Ad"
+    camp.approved_captions = ["Fixed words"]  # no added words allowed
+    assert campaigns.on_screen_label(camp) == ""
+    camp.own_words = True
+    assert campaigns.on_screen_label(camp) == "#Ad"
+    ass = media.captions_ass([], 0, 10, "short", "Hook", label="#Ad")
+    assert "0:00:00.00,0:00:05.00,Hook" in ass and ass.count("#Ad") == 1 and "#Ad" not in media.captions_ass([], 0, 10, "short", "Hook")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("caption, warned", [("Plain words", True), ("#Ad\nPlain words", False), ("Plain #adventure", True)])
+def test_a_caption_that_hides_the_payment_is_pointed_out(tmp_path, caption, warned):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=108x192:r=30:d=1", str(tmp_path / "v.mp4")], check=True)
+    camp = campaigns.Campaign(id="p", name="P", program_url="https://w", rate_per_1k_views=1, sources=[])
+    found = checks.measured(Settings(data_dir=tmp_path), camp, {"description": caption}, tmp_path / "v.mp4")
+    assert any("say it's an ad" in f for f in found) == warned

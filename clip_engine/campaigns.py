@@ -202,6 +202,12 @@ def disclosed_caption(text: str, hashtags: list[str], disclosure: str, limit: in
     return "\n".join(part for part in (plain, disclosure, " ".join(more)) if part)
 
 
+def on_screen_label(campaign: Campaign | None) -> str:
+    """What a paid clip must show at its start: Content Rewards (and the FTC) want it in the video, not only in the caption.
+    A campaign that allows no added words gets none; its caption and the apps' paid label then say it."""
+    return "#Ad" if campaign and not campaign.personal and hooks_allowed(campaign) else ""
+
+
 def hooks_allowed(campaign: Campaign | None) -> bool:
     """Whether our own big words may open the video. With approved captions, only when the owner said so."""
     return campaign is None or not campaign.approved_captions or campaign.own_words

@@ -423,6 +423,10 @@ Just before a Short is made, Claude looks at the exact cut (`ai.finish`, one mor
 
 If this step fails, the clip is made without it.
 
+Every short made for a paid campaign also shows **#Ad** on the left for its first 5 seconds (`campaigns.on_screen_label`), and a clip whose caption
+doesn't say it is an ad gets a warning. Content Rewards asks for both: https://contentrewards.com/ftc-compliance. Your own clips get neither,
+and a campaign that allows no added words on the video gets only the warning.
+
 ## Narration
 
 On a clip that hasn't been posted, **Add narration** puts a voice over it (`clip_engine/narrate.py`, `clip_engine/speech.py`): one of four computer
