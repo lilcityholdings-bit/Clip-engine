@@ -209,6 +209,20 @@ def manual_job(conn: sqlite3.Connection, live: list[campaigns.Campaign],
     return None
 
 
+def finish(claude, video: Path, start: float, end: float, clip: dict, words: list[dict], campaign, rules: str, lessons: str, work: Path) -> dict:
+    """What makes a cut hold people: zooms, strong words, a call to action and, when the hook is weak, a better one. {} if Claude can't be asked."""
+    try:
+        seconds = end - start
+        count = max(4, min(14, round(seconds / 1.5)))
+        frames = [(t, media.frame_at(video, work / "finish.jpg", start + t)) for t in (seconds * (n + 0.3) / count for n in range(count))]
+        said = " ".join(w["word"].strip() for w in words if w["start"] >= start - 0.05 and w["end"] <= end + 0.05)
+        return ai.finish(claude, frames, seconds=seconds, title=clip["title"], hook=clip.get("hook_text", ""), said=said, rules=rules,
+                         own_words=campaigns.hooks_allowed(campaign), lessons=lessons)
+    except Exception:
+        log.exception("could not put the last touches on %s", clip["title"])
+        return {}
+
+
 def _smooth(videos: list[Path]) -> dict:
     """60 frames a second when every video has them. A rate that can't be read is no reason to lose the video."""
     try:
@@ -454,11 +468,11 @@ def review_mode(conn: sqlite3.Connection) -> bool:
 
 def awaiting_review(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text, c.why, c.checks,"
+        "SELECT c.id, c.title, c.description, c.campaign_id, c.media_token, c.ai_score, c.hook_text, c.why, c.grades, c.checks,"
         " c.end_sec - c.start_sec AS seconds, GROUP_CONCAT(p.platform, ', ') AS platforms,"
         " MIN(p.scheduled_at) AS scheduled_at"
         " FROM clips c JOIN posts p ON p.clip_id = c.id WHERE p.status = 'review'"
-        " GROUP BY c.id ORDER BY c.id").fetchall()
+        " GROUP BY c.id ORDER BY COALESCE(json_extract(c.grades, '$.score'), 0) DESC, c.id").fetchall()  # the best first
     return [dict(r) for r in rows]
 
 
@@ -550,7 +564,7 @@ def post_now(conn: sqlite3.Connection, post_id: int) -> None:
     conn.commit()
 
 
-CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score, c.why, c.hook_text, c.checks,"
+CLIP_COLUMNS = ("c.id, c.title, c.description, c.campaign_id, c.media_token, c.file_path, c.created_at, c.ai_score, c.why, c.grades, c.hook_text, c.checks,"
                 " c.end_sec - c.start_sec AS seconds")
 
 
@@ -782,11 +796,12 @@ def _second_look(claude, video: Path, clips: list[dict], words: list[dict], work
 def _without_pauses(video: Path, clip: dict, words: list[dict], loud: list[float], out: Path, shortest: float,
                     look: dict | None = None):
     """(video, start, end, words) to render: a copy with long quiet pauses cut out, or the original as it is."""
+    spans = moments.talking_spans(words, clip["start"], clip["end"], loud, 0.5 if (look or {}).get("pace") == "fast" else moments.MAX_PAUSE_SEC)
+    words = [w for w in words if not moments.is_filler(w)]
     as_is = (video, clip["start"], clip["end"], words)
     pace = (look or {}).get("pace")
     if pace == "slow":
         return as_is
-    spans = moments.talking_spans(words, clip["start"], clip["end"], loud, 0.5 if pace == "fast" else moments.MAX_PAUSE_SEC)
     length = sum(b - a for a, b in spans)
     if len(spans) < 2 or length < min(shortest, 10):
         return as_is
@@ -1126,20 +1141,25 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
                 frame = Layout("blur")
             elif look and frame and frame.kind == "blur" and look["framing"].startswith("fills"):
                 frame = Layout("track", keys=[(0.0, 0.5)])  # nobody to follow: the middle of the picture
+            touch = finish(claude, cut, start, end, clip, spoken, campaign, rules, track_record(conn), work) if arms["format"] == "short" else {}
+            if touch.get("hook"):
+                clip = {**clip, "hook_text": touch["hook"], "other_hooks": list(filter(None, [clip.get("hook_text"), *clip.get("other_hooks", [])]))[:2]}
             over = overlays.items(settings.data_dir, campaign.id) if campaign else []  # this campaign's banner and logo
-            extras = {**({"grade": look["color"]} if look else {}), **({"over": over} if over else {})}
+            extras = {**({"grade": look["color"]} if look else {}), **({"over": over} if over else {}), **({"zooms": touch["zooms"]} if touch.get("zooms") and not (frame and frame.kind == "stack") else {})}
+            words_too = {k: touch[v] for k, v in (("key_words", "key_words"), ("cta", "cta")) if touch.get(v)}
 
             def captions(hook: str) -> str:
                 return media.captions_ass(spoken, start, end, arms["format"], hook, center=bool(frame and frame.kind == "stack"), look=look,
-                                          **(overlays.room(over) if over else {}))
+                                          **(overlays.room(over) if over else {}), **words_too)
             out = media.render(cut, out_dir / f"{token}.mp4", start, end, arms["format"], captions(clip.get("hook_text", "")),
                                frame=frame, music=library.get(arms.get("music", "none")), **extras)
             cur = conn.execute(
                 "INSERT INTO clips (source_identifier, campaign_id, start_sec, end_sec, title, description, tags,"
-                " arms, file_path, media_token, ai_score, hook_text, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " arms, file_path, media_token, ai_score, hook_text, why, grades) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (src.identifier, campaign.id if campaign and not campaign.personal else None, clip["start"], clip["end"], clip["title"],
                  description or compose_description(clip, job.footer), json.dumps(clip["tags"]), json.dumps(arms),
-                 str(out), token, clip.get("score"), clip.get("hook_text", ""), (clip.get("why") or "")[:200]),
+                 str(out), token, clip.get("score"), clip.get("hook_text", ""), (clip.get("why") or "")[:200],
+                 json.dumps(touch["grades"]) if touch.get("grades") else None),
             )
             reviewing = review_mode(conn) or bool(job.item and job.item.get("review"))
             for platform in platforms:

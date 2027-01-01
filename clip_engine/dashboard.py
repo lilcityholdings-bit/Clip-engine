@@ -900,7 +900,14 @@ def _options(c: dict, camp, share: bool = True) -> str:
 
 def _why(c: dict) -> str:
     """Why the engine picked this moment, in one plain sentence (nothing for clips made before it was recorded)."""
-    return f'<br><span class="muted">&#128161; {html.escape(c["why"])}</span>' if c.get("why") else ""
+    return _score(c) + (f'<br><span class="muted">&#128161; {html.escape(c["why"])}</span>' if c.get("why") else "")
+
+
+def _score(c: dict) -> str:
+    """The grade Claude gave the cut. A guess that helps to choose, not a promise of views."""
+    got = json.loads(c.get("grades") or "{}")
+    return (f'<br><b>&#11088; {got["score"]}/100</b> <span class="muted">Start {got["start"]} &middot; Holds you {got["hold"]} &middot; Payoff {got["payoff"]} '
+            '(my best guess)</span>') if got else ""
 
 
 def _details_link(clip_id: int) -> str:
@@ -1682,7 +1689,7 @@ def _quick_page(conn, settings: Settings) -> str:
     e, names = html.escape, {c.id: c.name for c in campaigns.load(settings.data_dir)}
     cards = "".join(
         f'<section class="one"><video class="fit" controls playsinline preload="metadata" data-src="/media/{e(c["media_token"] or "")}.mp4#t=0.1"></video>'
-        f'<p style="margin:8px 0"><b>{e(c["title"])}</b><br><span class="muted">{e(names.get(c["campaign_id"], ""))} &middot; {c["seconds"]:.0f} seconds</span></p>'
+        f'<p style="margin:8px 0"><b>{e(c["title"])}</b><br><span class="muted">{e(names.get(c["campaign_id"], ""))} &middot; {c["seconds"]:.0f} seconds</span>{_why(c)}</p>'
         f'{_heads_up(c)}<p class="bad say" role="alert"></p>'
         f'<form method="post" action="/review/approve"><input type="hidden" name="id" value="{c["id"]}"><input type="hidden" name="back" value="/quick">'
         f'<button class="primary" {BIG}>&#128077; Keep it</button></form>{_reject_form(c["id"], "/quick")}'

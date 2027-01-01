@@ -549,6 +549,39 @@ def opening_words(client: anthropic.Anthropic, frames: list[tuple[float, bytes]]
     return list(dict.fromkeys(w for h in words if (w := " ".join(h.split())[:60].strip())))[:3]
 
 
+def finish(client: anthropic.Anthropic, frames: list[tuple[float, bytes]], *, seconds: float, title: str, hook: str, said: str, rules: str,
+           own_words: bool, lessons: str = "") -> dict:
+    """The last touches on a cut that is about to be made, and an honest grade for it. Times are seconds into the clip."""
+    content: list[dict] = [{"type": "text", "text": (
+        f"You finish short vertical videos so strangers watch them to the end and then act. This one is {seconds:.1f} seconds long. You see stills "
+        f"from it, in order. Title: {title}. Big words on screen for the first 3 seconds: {hook or 'none'}.\nWhat is said: {said or 'nothing'}\n"
+        "Answer:\n"
+        "- start, hold, payoff: honest grades from 1 to 10 (5 is average, 8 is rare). start: would a stranger stop in the first 2 seconds? hold: is "
+        "there a new reason to stay every few seconds, with no dead stretch? payoff: does the ending give what the start promised?\n"
+        "- zooms: up to 5 moments, in seconds, where a quick closer look adds force: the hit, the reveal, the reaction, the key word. Never in the "
+        "first second, never while something important is near the edge of the picture, at least 3 seconds apart. Use one to wake up a slow "
+        "stretch. Empty if the clip is better without.\n"
+        "- key_words: up to 8 single words from what is said that carry the meaning (numbers, names, strong verbs), written as said. Empty if nothing is said.\n"
+        + ("- hook_text: if start is below 7 and other big words would clearly lift it, those words (see below). Otherwise empty.\n"
+           "- call_to_action: 2 to 6 words shown for the last 2.5 seconds, telling the viewer the one thing to do next that fits this video: use the "
+           "campaign's code, try the thing, follow for the next part of this, or answer one real question in the comments. Never beg for likes, never "
+           "promise anything the rules don't, never use a code or offer that is not in the rules. Empty if nothing fits honestly or the rules "
+           "don't allow it.\n" if own_words else "- hook_text and call_to_action: leave both empty, this campaign allows no added words.\n")
+        + "\n" + OPENING_RULES + (f"\n\n{lessons}" if lessons else "") + (f"\n\nRules and instructions (must follow): {rules}" if rules else ""))}]
+    for at, jpeg in frames:
+        content += [{"type": "text", "text": f"At {at:.1f}s:"}, _image(jpeg)]
+    got = _json_call(client, content, _object(start=WHOLE, hold=WHOLE, payoff=WHOLE, zooms={"type": "array", "items": NUMBER},
+                                              key_words={"type": "array", "items": TEXT}, hook_text=TEXT, call_to_action=TEXT), effort="medium")
+    zooms: list[float] = []
+    for z in sorted(got["zooms"]):
+        if 1 <= z <= seconds - 1.5 and (not zooms or z - zooms[-1] >= 3):
+            zooms.append(round(z, 2))
+    start, hold, payoff = (max(1, min(10, got[k])) for k in ("start", "hold", "payoff"))
+    words = {k: " ".join(got[k].split())[:60].strip() if own_words else "" for k in ("hook_text", "call_to_action")}
+    return {"grades": {"score": round(4.5 * start + 3.5 * hold + 2 * payoff), "start": start, "hold": hold, "payoff": payoff},
+            "zooms": zooms[:5], "key_words": [k for k in got["key_words"] if k.strip()][:8], "hook": words["hook_text"], "cta": words["call_to_action"][:40]}
+
+
 def _turned_down(rejected: list[dict]) -> str:
     return ("\nThe owner turned these down. Fix what they said is wrong, and write something clearly different, with a new start:\n"
             + "\n".join(f'- "{r["script"]}" Why: {r["why"]}' for r in rejected))

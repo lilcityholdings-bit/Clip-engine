@@ -411,6 +411,18 @@ files in `DATA_DIR/overlays/`), so a promo code's banner only goes on that campa
 - **Sharpness:** a source video under `checks.MIN_SIDE` (700) pixels across gets a warning.
 - **60 FPS:** when the video has it, the clip keeps it. A 30 FPS video is never faked up to 60.
 
+## Last touches and the score
+
+Just before a Short is made, Claude looks at the exact cut (`ai.finish`, one more call per clip) and adds what the paid clipping apps add:
+
+- **Score out of 100**: 45% start, 35% how well it holds, 20% payoff. The best clip is shown first. It is Claude's guess, not a promise of views.
+- **Quick zooms** on the big moments, at least 3 seconds apart (not in the two-person layout). Words, banners and logos don't move.
+- **Strong words in green** in the captions, and every "um" and "uh" cut out of talking clips (not with an example clip whose pace is slow).
+- **A better hook** when the first one is weak; the old one stays as another choice.
+- **A call to action** for the last 2.5 seconds, only when the campaign allows added words and the clip is 8 seconds or longer. It never uses a code or an offer that isn't in the rules.
+
+If this step fails, the clip is made without it.
+
 ## Narration
 
 On a clip that hasn't been posted, **Add narration** puts a voice over it (`clip_engine/narrate.py`, `clip_engine/speech.py`): one of four computer

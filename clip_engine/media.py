@@ -106,6 +106,9 @@ def add_energy(segments: list[dict]) -> None:
 # ASS colours are &HAABBGGRR.
 WHITE, YELLOW, BLACK, SHADOW = "&H00FFFFFF", "&H0000E6FF", "&H00000000", "&H64000000"
 HOOK_SECONDS = 3.0
+CTA_SECONDS = 2.5    # the call to action, at the very end
+CTA_FROM_SEC = 8.0   # a clip shorter than this has no room for one after its hook
+ZOOM, ZOOM_SEC = 1.14, 1.4  # a quick closer look at a big moment
 FONTS = Path(__file__).parent / "fonts"  # Montserrat ExtraBold, SIL Open Font License (see the license file beside it)
 FONT = "Montserrat ExtraBold"
 POP = "{\\fscx82\\fscy82\\t(0,90,\\fscx100\\fscy100)}"  # each new group of words lands with a small pop
@@ -123,18 +126,24 @@ def _ass_time(t: float) -> str:
     return f"{int(h)}:{int(m):02d}:{s:05.2f}"
 
 
+def _bare(word: str) -> str:
+    return re.sub(r"[^\w$%]", "", word).lower()
+
+
 def _clean(text: str) -> str:
     return text.strip().replace("{", "").replace("}", "").replace("\\", "")
 
 
 def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: str = "",
-                 center: bool = False, look: dict | None = None, hook_top: int = 260, words_up: int = 0) -> str:
+                 center: bool = False, look: dict | None = None, hook_top: int = 260, words_up: int = 0,
+                 key_words: list[str] | None = None, cta: str = "") -> str:
     """Burned-in captions.
 
     Shorts: 3-word chunks in the lower third with the spoken word highlighted, plus
     an optional hook line at the top for the first few seconds. Long clips: plain
     8-word lines at the bottom. `look` is an example's style (see example.py) and changes the Shorts' text only.
-    hook_top and words_up keep the words clear of a banner (see overlays.room).
+    hook_top and words_up keep the words clear of a banner (see overlays.room). key_words stand out in green. cta: what to do
+    next, on screen for the last seconds.
     """
     short = fmt == "short"
     res, size, margin, per_chunk = ((1080, 1920), 92, 520, 3) if short else ((1920, 1080), 54, 60, 8)
@@ -179,6 +188,9 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
     lines = []
     if short and hook:
         lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(min(HOOK_SECONDS, end - start))},Hook,{{\\fad(0,200)}}{_clean(hook)}")
+    if short and cta and end - start >= CTA_FROM_SEC:
+        lines.append(f"Dialogue: 1,{_ass_time(end - start - CTA_SECONDS)},{_ass_time(end - start)},Hook,{{\\fad(150,0)}}{_clean(cta)}")
+    strong = {_bare(k) for k in key_words or []} - {""} if not look else set()
     for i in range(0, len(clip_words), per_chunk):
         chunk = clip_words[i:i + per_chunk]
         texts = [_clean(w["word"]).upper() if short and capitals else _clean(w["word"]) for w in chunk]
@@ -193,7 +205,8 @@ def captions_ass(words: list[dict], start: float, end: float, fmt: str, hook: st
                 until = chunk[j + 1]["start"]
             else:  # hold the last word through short pauses so captions don't flicker off
                 until = min(next_start, w["end"] + 0.6) if next_start is not None else w["end"]
-            text = " ".join(f"{{\\c{bright}&}}{t}{{\\c{base}&}}" if k == j else t for k, t in enumerate(texts))
+            text = " ".join(f"{{\\c{COLOURS['green'] if _bare(t) in strong else bright}&}}{t}{{\\c{base}&}}" if k == j or _bare(t) in strong else t
+                            for k, t in enumerate(texts))
             pop = POP if j == 0 else ""
             lines.append(f"Dialogue: 0,{_ass_time(w['start'] - start)},{_ass_time(until - start)},Default,{pop}{text}")
     return header + "\n".join(lines) + "\n"
@@ -376,12 +389,14 @@ def render_head(video: Path, out: Path, start: float, end: float, captions: str,
 
 
 def _render(video: Path, out: Path, start: float, end: float, fmt: str, captions: str,
-           frame: layout.Layout | None = None, music: Path | None = None, grade: str = "", over: list[dict] | None = None) -> Path:
+           frame: layout.Layout | None = None, music: Path | None = None, grade: str = "", over: list[dict] | None = None,
+           zooms: list[float] | None = None) -> Path:
     """Cut [start, end] and format it.
 
     Shorts are 1080x1920 using the given layout (see layout.py). Long clips are
     1920x1080. Audio is normalized to -14 LUFS, the loudness YouTube and TikTok target.
-    over: banners and logos to lay on top (see overlays.py).
+    over: banners and logos to lay on top (see overlays.py). zooms: seconds into the clip at which the picture jumps closer for a
+    moment; words and banners stay where they are.
     """
     out.parent.mkdir(parents=True, exist_ok=True)
     subs = out.with_suffix(".ass")
@@ -389,6 +404,11 @@ def _render(video: Path, out: Path, start: float, end: float, fmt: str, captions
     if fmt == "short":
         width, height = _dimensions(video)
         graph = layout.filter_graph(frame or plan_layout(video, start, end), width, height, subs.name)
+        if zooms:
+            near = "+".join(f"between(t,{z:.2f},{z + ZOOM_SEC:.2f})" for z in zooms)
+            w, h = int(1080 / ZOOM) // 2 * 2, int(1920 / ZOOM) // 2 * 2
+            graph = graph.replace(f",subtitles={subs.name}", f",split[far][close];[close]crop={w}:{h},scale=1080:1920,setsar=1[closer];"
+                                  f"[far][closer]overlay=enable='{near}',subtitles={subs.name}")
         if grade in GRADES:  # colour the picture, not the words on top of it
             graph = graph.replace(f"subtitles={subs.name}", f"{GRADES[grade]},subtitles={subs.name}")
     else:

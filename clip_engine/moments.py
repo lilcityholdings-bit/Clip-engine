@@ -246,18 +246,30 @@ def snap_to_cuts(clip: dict, cuts: list[float], min_sec: float, max_sec: float, 
     return clip
 
 
+FILLERS = {"um", "umm", "uh", "uhh", "uhm", "erm", "er", "hmm", "mm", "mhm"}
+
+
+def is_filler(word: dict) -> bool:
+    return re.sub(r"[^a-z]", "", word["word"].lower()) in FILLERS
+
+
 def talking_spans(words: list[dict], start: float, end: float, loud: list[float] | None = None,
                   longest: float = MAX_PAUSE_SEC) -> list[tuple[float, float]]:
     """The parts of a talking clip to keep once long quiet pauses are cut out ([(start, end)] when there are none).
-    A pause that isn't quiet (a laugh, a crash) stays: something is happening there."""
-    inside = [w for w in words if w["start"] >= start - 0.1 and w["end"] <= end + 0.3]
+    A pause that isn't quiet (a laugh, a crash) stays: something is happening there. An "um" between two words always goes."""
+    heard = [w for w in words if w["start"] >= start - 0.1 and w["end"] <= end + 0.3]
+    inside = [w for w in heard if not is_filler(w)]
+    ums = [w for w in heard if is_filler(w)]
     if not inside:
         return [(start, end)]
     voice = sum(_mean(loud or [], w["start"], w["end"]) for w in inside) / len(inside)
     spans, at = [], start
     for a, b in zip(inside, inside[1:]):
         quiet = bool(voice) and _mean(loud, a["end"] + BIN_SEC / 2, b["start"]) < 0.4 * voice
-        if b["start"] - a["end"] > longest and quiet:
+        if any(a["end"] - 0.02 <= u["start"] and u["end"] <= b["start"] + 0.02 for u in ums) and b["start"] - a["end"] > 0.2:
+            spans.append((at, a["end"] + 0.05))
+            at = b["start"] - 0.05
+        elif b["start"] - a["end"] > longest and quiet:
             spans.append((at, a["end"] + KEEP_PAUSE_SEC))
             at = b["start"] - KEEP_PAUSE_SEC
     return [*spans, (at, end)]
