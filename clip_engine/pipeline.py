@@ -194,6 +194,8 @@ def manual_job(conn: sqlite3.Connection, live: list[campaigns.Campaign],
                     src.creator = item["creator"]
         except Exception:
             log.exception("could not read the video you added: %s", item)
+            if item["kind"] == "file" and not Path(item["ref"]).exists():
+                _note(conn, f'"{item.get("title") or "Your video"}" was lost when the app restarted. Please add it again.')
             if item["kind"] == "url":
                 _note(conn, f"Could not read the link {item['ref'][:80]}. YouTube often blocks the server; download the "
                             "video to your phone and upload the file instead.")
@@ -830,6 +832,30 @@ def _step(conn: sqlite3.Connection, number: int, text: str) -> None:
     set_status(conn, "running", f"Step {number} of 4: {text}.")
 
 
+def _settle(conn: sqlite3.Connection, job: Job, video: Path, settings: Settings) -> Path:
+    """Move a huge upload from the server's own disk, which a restart empties, to the saved storage: as a smaller copy when
+    that looks as good, else as it is if it fits. Otherwise it is clipped from where it is."""
+    _step(conn, 1, "making a smaller copy of your big video. This can take 10 minutes or more")
+    folder = manual.upload_dir(settings.data_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    room = shutil.disk_usage(folder).free - manual.WORK_ROOM
+    home = folder / f"{video.stem}.mp4"  # the same stem: it is how the clips know their video
+    try:
+        with _still_going(settings):
+            if media.shrink(video, home, room):
+                video.unlink(missing_ok=True)
+            elif video.stat().st_size < room:
+                home = Path(shutil.move(video, folder / video.name))
+            else:
+                return video
+    except Exception:
+        log.exception("could not make a smaller copy; using the original")
+        return video
+    job.src.video_url = job.item["ref"] = str(home)
+    manual.claim(conn, job.item)
+    return home
+
+
 @contextlib.contextmanager
 def _still_going(settings: Settings, every: float = 600):
     """Listening to an hour of video is one long step. Keep its status fresh, so it isn't taken for interrupted."""
@@ -959,6 +985,8 @@ def produce(conn: sqlite3.Connection, settings: Settings, claude: anthropic.Anth
         _step(conn, 1, "opening your video")
         if src.identifier.startswith("upload:"):
             video = Path(src.video_url)  # a file you uploaded: already on the disk
+            if not job.whole and video.parent == manual.big_dir():
+                video = _settle(conn, job, video, settings)
         else:
             try:
                 if campaign:
@@ -1349,7 +1377,7 @@ def cleanup_orphans(conn: sqlite3.Connection, settings: Settings, now: float | N
             return path.stat().st_mtime < cutoff
         except OSError:
             return False
-    for folder in (manual.upload_dir(settings.data_dir), settings.work_dir, settings.data_dir / "clips"):
+    for folder in (manual.upload_dir(settings.data_dir), manual.big_dir(), settings.work_dir, settings.data_dir / "clips"):
         if not folder.is_dir():
             continue
         for path in folder.iterdir():

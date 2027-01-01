@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -24,7 +25,8 @@ MAX_PIECES = 60  # most files picked at once: 30 pairs of a before and an after
 MAX_VIDEOS = 50  # most clips asked for in one go. There is no daily limit on videos you add yourself
 BATCH_KEY = "manual_batches"
 BATCH_MAX_AGE_HOURS = 24
-MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "2000"))
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "10000"))  # the free space usually decides first
+WORK_ROOM = 300 * 1024 * 1024  # kept free next to an upload, for the clips and the database
 CHUNK = 1024 * 1024
 QUEUE_KEY = "manual_queue"
 
@@ -35,6 +37,14 @@ class UploadError(ValueError):
 
 def upload_dir(data_dir: Path) -> Path:
     return data_dir / "uploads"
+
+
+BIG = 1_000_000_000  # bytes: bigger files land on the server's own disk, because the saved storage is small
+
+
+def big_dir() -> Path:
+    """Where huge originals wait until a smaller copy is made. Emptied by a restart, unlike uploads/."""
+    return Path(os.environ.get("BIG_UPLOAD_DIR") or Path(tempfile.gettempdir()) / "clip-engine-big")
 
 
 def extension(filename: str) -> str:
@@ -48,6 +58,14 @@ def is_image(path) -> bool:
     return Path(str(path)).suffix.lower() in IMAGE_EXTENSIONS
 
 
+def check_room(folder: Path, size: int) -> None:
+    """Refuse a file that won't fit, before any of it is sent, and say what would."""
+    fits = shutil.disk_usage(folder).free - WORK_ROOM
+    if fits < size:
+        raise UploadError(f"There isn't enough space for this video. It is {size / 1e9:.1f} GB and there is room for "
+                          f"{max(0, fits) / 1e9:.1f} GB. Delete some old clips you don't need, then try again.")
+
+
 def save_upload(stream, length: int, filename: str, data_dir: Path) -> Path:
     """Copy `length` bytes from the request to a new file under uploads/, a megabyte at a time,
     so a large video never has to fit in memory."""
@@ -58,8 +76,7 @@ def save_upload(stream, length: int, filename: str, data_dir: Path) -> Path:
         raise UploadError(f"That file is over {MAX_UPLOAD_MB} MB. Use a link instead, or trim it first.")
     folder = upload_dir(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(folder).free < length * 1.5:  # room for the file and for working on it
-        raise UploadError("There isn't enough space for this video. Delete some old clips you don't need, then try again.")
+    check_room(folder, length)
     path = folder / f"{secrets.token_hex(8)}{ext}"
     remaining = length
     try:
@@ -88,7 +105,7 @@ def save_part(stream, length: int, part_id: str, offset: int, total: int, filena
         raise UploadError("The file is empty." if total <= 0 else f"That file is over {MAX_UPLOAD_MB} MB. Trim it first.")
     if not 0 < length <= MAX_PART:
         raise UploadError("The upload was cut off. Try again.")
-    folder = upload_dir(data_dir)
+    folder = big_dir() if total > BIG else upload_dir(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
     if part_id:
         path = _part(part_id, data_dir)
@@ -96,9 +113,11 @@ def save_part(stream, length: int, part_id: str, offset: int, total: int, filena
             while length > 0 and (block := stream.read(min(CHUNK, length))):  # an unread body would look like a lost connection
                 length -= len(block)
             return "", 0
+        if shutil.disk_usage(folder).free < length + WORK_ROOM / 3:  # something else filled the disk meanwhile
+            path.unlink(missing_ok=True)
+            raise UploadError("The storage filled up during the upload. Delete some old clips you don't need, then try again.")
     else:
-        if shutil.disk_usage(folder).free < total * 1.5:
-            raise UploadError("There isn't enough space for this video. Delete some old clips you don't need, then try again.")
+        check_room(folder, total)
         part_id = secrets.token_hex(8)
         path = folder / f"part-{part_id}{ext}"
         path.touch()
@@ -116,7 +135,7 @@ def save_part(stream, length: int, part_id: str, offset: int, total: int, filena
 def _part(part_id: str, data_dir: Path) -> Path | None:
     if not re.fullmatch(r"[0-9a-f]{16}", part_id or ""):
         return None
-    return next(iter(upload_dir(data_dir).glob(f"part-{part_id}.*")), None)
+    return next((p for folder in (upload_dir(data_dir), big_dir()) for p in folder.glob(f"part-{part_id}.*")), None)
 
 
 def finish_parts(part_id: str, total: int, data_dir: Path) -> Path:

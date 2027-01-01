@@ -236,6 +236,35 @@ def narrow_side(video: Path) -> int:
     return min(_dimensions(video))
 
 
+SHRINK_SIDE = 1440          # a clip is 1080 wide and cut from a wide picture, so keep more than 1080 lines
+SHRINK_RATES = (5_000_000, 16_000_000)  # bits a second: below the first it would look soft, above the second is waste
+
+
+def shrink(video: Path, out: Path, room: int) -> bool:
+    """Make a smaller copy of a huge upload (4K originals run to gigabytes) that looks the same in a clip, at most half its
+    size and at most `room` bytes. False, and no copy, when that would look soft."""
+    size, seconds = video.stat().st_size, duration(video)
+    if seconds <= 0:
+        return False
+    low, high = SHRINK_RATES
+    rate = int(min(high, 0.9 * min(room, size / 2) * 8 / seconds))
+    if rate < low:
+        return False
+    small = out.with_name(f"small-{out.name}")
+    side = f"min({SHRINK_SIDE},min(iw,ih))"
+    try:
+        _run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-map", "0:v:0", "-map", "0:a:0?",
+              "-vf", f"scale='if(gt(iw,ih),-2,trunc({side}/2)*2)':'if(gt(iw,ih),trunc({side}/2)*2,-2)',format=yuv420p",
+              "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-maxrate", str(rate), "-bufsize", str(rate),
+              "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", str(small)])
+        if abs(duration(small) - seconds) > 1:
+            raise RuntimeError("the smaller copy came out a different length")
+        small.replace(out)
+        return True
+    finally:
+        small.unlink(missing_ok=True)
+
+
 def is_silent(video: Path) -> bool:
     """No sound track, or one with nothing on it."""
     if not has_audio(video):
