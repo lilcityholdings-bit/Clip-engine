@@ -989,14 +989,15 @@ def _next_task(conn, settings: Settings, pick: int = 0, show: int = 0) -> str:
         camp = camps.get(c["campaign_id"])
         video = f'/media/{e(c["media_token"])}.mp4'
         rules = _short_rules(camp)
+        caption, tags = campaigns.to_post(c["description"], camp)
         return card(f"Post this clip on {e(name)}", (
             ("" if chosen else _pager(pick, len(ready))) +
             f'<video class="fit small" controls playsinline preload="metadata" src="{video}"></video>'
-            f'<textarea id="next-caption" readonly style="display:none">{e(c["description"])}</textarea>'
+            f'<textarea id="next-caption" readonly style="display:none">{e(caption)}</textarea>'
             f'<button id="share-btn" class="primary" {BIG} disabled data-label="1. Share to {e(name)}" '
             f'onclick="return shareClip(\'next-caption\', \'{video}?download=1\')">Getting the video ready&hellip;</button>'
             f'<p class="muted">Pick <b>{e(name)}</b>, hold the caption box, tap <b>Paste</b> (it is already copied), then '
-            f'<b>Post</b>. {rules}</p>'
+            f'<b>Post</b>. {rules}</p>' + _hashtags("next-caption", tags) + COPY_JS
             + _link_step(p, "/") + _options(c, camp, share=False) + _details_link(c["id"])
             + NEXT_JS + f'<script>prepareClip("{video}");</script>'))
 
@@ -1205,6 +1206,8 @@ def _campaign_form(values: dict | None, editing: bool, open_form: bool) -> str:
 <input type="text" name="disclosure_line" placeholder="#Ad" value="{val("disclosure_line")}">
 <label>Required in every caption <small>tags or @mentions the campaign asks for</small></label>
 <input type="text" name="caption_required" placeholder="@creator #creatorclips" value="{val("caption_required")}">
+<label>Hashtags to add <small>only if the rules allow extra ones: they go under the caption you copy when you post. At most 5 in all, #ad included</small></label>
+<input type="text" name="hashtags" placeholder="#GameName #Studio" value="{e(" ".join(v["hashtags"]) if isinstance(v.get("hashtags"), list) else val("hashtags"))}">
 <label>Creator's rules <small>anything clips must or mustn't do</small></label>
 <textarea name="rules" placeholder="No sponsor segments. Keep it family friendly.">{val("rules")}</textarea>
 <label>What the content is about <small>used to research what's trending</small></label>
@@ -1405,6 +1408,17 @@ def _library(conn, settings: Settings) -> str:
     return f'<section id="clips"><h2>Your clips</h2>{working}{"".join(blocks)}{approve_all}</section>'
 
 
+def _hashtags(caption_id: str, tags: list[str]) -> str:
+    """Right under the Share button: the hashtags to copy, and the whole caption again in case the hashtags replaced it."""
+    if not tags:
+        return ""
+    return (f'<div class="card" style="margin-top:10px"><b>Hashtags</b><textarea id="{caption_id}-tags" readonly rows="2" '
+            f'style="margin-top:6px">{html.escape(" ".join(tags))}</textarea><div class="row">'
+            f'<button type="button" onclick="copyText(\'{caption_id}-tags\', this)">Copy hashtags</button>'
+            f'<button type="button" onclick="copyText(\'{caption_id}\', this)">Copy caption + hashtags</button></div>'
+            '<p class="muted">Share already copies both for you. Use these if the paste comes up empty.</p></div>')
+
+
 def _posting_tools(c: dict, camp) -> str:
     """On a clip's page: the caption and a link box for each app you post to by hand, and the time box for
     each automatic (YouTube) post."""
@@ -1414,6 +1428,7 @@ def _posting_tools(c: dict, camp) -> str:
     if not ready and not queued:
         return ""
     out = []
+    caption, tags = campaigns.to_post(c["description"], camp)
     back = f'<input type="hidden" name="back" value="/clip/{c["id"]}">'
     if ready and c["has_video"]:
         video = f'/media/{e(c["media_token"] or "")}.mp4'
@@ -1430,8 +1445,9 @@ def _posting_tools(c: dict, camp) -> str:
                    f'readonly value="{e(c["title"])}" style="flex:1 1 200px"><button type="button" '
                    f'onclick="copyText(\'title-{c["id"]}\', this)">Copy</button></div>')
     if ready:
-        out.append(f'<label>Caption</label><textarea id="caption-{c["id"]}" readonly>{e(c["description"])}</textarea>'
-                   f'<div class="row"><button type="button" onclick="copyText(\'caption-{c["id"]}\', this)">Copy caption</button></div>')
+        out.append(f'<label>Caption</label><textarea id="caption-{c["id"]}" readonly>{e(caption)}</textarea>'
+                   + (_hashtags(f'caption-{c["id"]}', tags) or f'<div class="row"><button type="button" '
+                      f'onclick="copyText(\'caption-{c["id"]}\', this)">Copy caption</button></div>'))
     for p in ready:
         name = PLATFORM_NAMES.get(p["platform"], p["platform"])
         out.append(

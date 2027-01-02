@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
-from .policy import watermarked
+from .policy import MAX_HASHTAGS, clean_hashtags, watermarked
 from .sources import Source
 
 log = logging.getLogger(__name__)
@@ -66,6 +66,7 @@ class Campaign:
     submit_within_minutes: int = 0  # the program only accepts a link submitted this soon after posting (0: no limit)
     keep_live_days: int = 0         # posts must stay up this long (0: not stated)
     disclosure_line: str = ""  # e.g. "#Ad": the caption is the text, then this alone on the next line, then at most 2 hashtags
+    hashtags: list[str] = field(default_factory=list)  # added under the caption you copy when you post; only if the rules allow extra ones
     personal: bool = False  # the built-in "My own clips": no campaign, no payment, no disclosure, no links to submit
     active: bool = True
     ends_on: str | None = None
@@ -202,6 +203,15 @@ def disclosed_caption(text: str, hashtags: list[str], disclosure: str, limit: in
     return "\n".join(part for part in (plain, disclosure, " ".join(more)) if part)
 
 
+def to_post(description: str, campaign: Campaign | None) -> tuple[str, list[str]]:
+    """What you paste when posting: the caption with the campaign's own hashtags under it, and the hashtags by themselves
+    (without the #ad disclosure). Never more than 5 in all, and none added when the campaign fixes the whole layout."""
+    there = re.findall(r"#\w+", description)
+    extra = [] if campaign is None or campaign.disclosure_line else campaign.hashtags
+    extra = [h for h in extra if h.lower() not in {t.lower() for t in there}][:max(0, MAX_HASHTAGS - len(there))]
+    return "\n".join(part for part in (description, " ".join(extra)) if part), [h for h in there + extra if h.lower() != DISCLOSURE]
+
+
 def on_screen_label(campaign: Campaign | None) -> str:
     """What a paid clip must show at its start: Content Rewards (and the FTC) want it in the video, not only in the caption.
     A campaign that allows no added words gets none; its caption and the apps' paid label then say it."""
@@ -253,6 +263,7 @@ def from_form(form: dict[str, str], platforms: list[str]) -> Campaign:
         rate_per_1k_views=rate,
         sources=sources,
         caption_required=form.get("caption_required", "").strip(),
+        hashtags=clean_hashtags(re.split(r"[\s,]+", form.get("hashtags", ""))),
         rules=form.get("rules", "").strip(),
         platforms=chosen,
         niche=form.get("niche", "").strip(),
